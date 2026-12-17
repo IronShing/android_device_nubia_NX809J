@@ -66,6 +66,13 @@
     <!-- OTP-in-SMS copy helper: read incoming SMS to detect one-time codes (self-granted) -->
     <uses-permission android:name="android.permission.RECEIVE_SMS" />
 
+    <!-- Double-press power camera picker: list apps that open a secure (lock screen) camera. -->
+    <queries>
+        <intent>
+            <action android:name="android.media.action.STILL_IMAGE_CAMERA_SECURE" />
+        </intent>
+    </queries>
+
     <application
         android:name=".RmApp"
         android:label="@string/app_name"
@@ -123,10 +130,12 @@
         <service android:name=".FanTile" android:label="@string/tile_fan" android:icon="@drawable/ic_fan"
             android:permission="android.permission.BIND_QUICK_SETTINGS_TILE" android:exported="true">
             <intent-filter><action android:name="android.service.quicksettings.action.QS_TILE" /></intent-filter>
+            <meta-data android:name="android.service.quicksettings.ACTIVE_TILE" android:value="true" />
         </service>
         <service android:name=".CoolingTile" android:label="@string/tile_cooling" android:icon="@drawable/ic_cooling"
             android:permission="android.permission.BIND_QUICK_SETTINGS_TILE" android:exported="true">
             <intent-filter><action android:name="android.service.quicksettings.action.QS_TILE" /></intent-filter>
+            <meta-data android:name="android.service.quicksettings.ACTIVE_TILE" android:value="true" />
         </service>
         <!-- Phone-as-touchpad for an external display (TouchpadActivity). Black, full screen,
              portrait-locked so the pointer axes do not flip when the phone is held sideways. -->
@@ -179,12 +188,25 @@
         <service android:name=".ChargeSepTile" android:label="@string/tile_chargesep" android:icon="@drawable/ic_chargesep"
             android:permission="android.permission.BIND_QUICK_SETTINGS_TILE" android:exported="true">
             <intent-filter><action android:name="android.service.quicksettings.action.QS_TILE" /></intent-filter>
+            <meta-data android:name="android.service.quicksettings.ACTIVE_TILE" android:value="true" />
         </service>
         <service android:name=".PrivacyTile" android:label="@string/tile_privacy" android:icon="@drawable/ic_privacy"
             android:permission="android.permission.BIND_QUICK_SETTINGS_TILE" android:exported="true">
             <intent-filter><action android:name="android.service.quicksettings.action.QS_TILE" /></intent-filter>
         </service>
         <receiver android:name=".PrivacyGuardReceiver" android:exported="false" />
+        <!-- Home clock widget (local time + home zone while travelling). TIMEZONE_CHANGED and
+             TIME_SET are exempt from the implicit-broadcast limits, so they reach this. -->
+        <receiver android:name=".HomeClockWidget" android:exported="true"
+                android:label="@string/home_clock_widget_label">
+            <intent-filter>
+                <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
+                <action android:name="android.intent.action.TIMEZONE_CHANGED" />
+                <action android:name="android.intent.action.TIME_SET" />
+            </intent-filter>
+            <meta-data android:name="android.appwidget.provider"
+                android:resource="@xml/widget_home_clock_info" />
+        </receiver>
         <receiver android:name=".OtpSmsReceiver" android:exported="true"
                 android:permission="android.permission.BROADCAST_SMS">
             <intent-filter android:priority="900">

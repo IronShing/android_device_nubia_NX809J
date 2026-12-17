@@ -68,7 +68,8 @@ public class CenterNotifListener extends NotificationListenerService {
     /** Anyone needs the listener bound? Center cards for chosen apps, or Privacy Guard reading
      *  call notifications (CallStyle/CATEGORY_CALL) to tell a call from a plain mic grab. */
     static boolean wanted(Context c) {
-        return !apps(c).isEmpty() || (PrivacyGuard.enabled() && PrivacyGuard.callAware());
+        return !apps(c).isEmpty() || (PrivacyGuard.enabled() && PrivacyGuard.callAware())
+                || WaCallWaiting.enabled(c);
     }
     static void ensureEnabled(Context c) { setEnabled(c, wanted(c)); }
 
@@ -136,6 +137,7 @@ public class CenterNotifListener extends NotificationListenerService {
 
     @Override
     public void onNotificationPosted(StatusBarNotification sbn, RankingMap rankingMap) {
+        try { WaCallWaiting.onPosted(this, sbn); } catch (Throwable t) { Log.w(TAG, "waCallWaiting", t); }
         try {
             if (sbn == null || !apps(this).contains(sbn.getPackageName())) return;
             final Notification n = sbn.getNotification();

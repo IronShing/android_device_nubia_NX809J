@@ -167,6 +167,13 @@ PRODUCT_PACKAGES += \
 PRODUCT_SYSTEM_EXT_PROPERTIES += \
     ro.audio.ihaladaptervendorextension_enabled=true
 
+# Shoulder triggers default ON. RedMagic Control shows both switches on, but the
+# rc (redmagic_hw_arm.rc) only arms a SAR chip when its prop is literally 1, so
+# without a default nobody who never flipped the switch got triggers (XDA #384).
+PRODUCT_SYSTEM_EXT_PROPERTIES += \
+    persist.sys.rm.trigger_left=1 \
+    persist.sys.rm.trigger_right=1
+
 # Vendor ueventd.rc — the built vendor.img shipped WITHOUT /vendor/etc/ueventd.rc
 # because closure.py excludes it (assuming source init provides it, but source only
 # generates /system/etc/ueventd.rc). Without it, 268 vendor device-node permission
@@ -691,6 +698,19 @@ $(call soong_config_set,lineage_health,charging_control_charging_disabled,0)
 # over Toggle but only writes the firmware-ignored thresholds -> slider showed but limit
 # never enforced.)
 $(call soong_config_set_bool,lineage_health,charging_control_supports_toggle,true)
+
+# Reverse wireless charging (Qi TX from the back) -> Quick Settings "Battery share"
+# (powershare) tile. The tile (PowerShareTile) and the vendor.lineage.powershare
+# IPowerShare HAL already ship in LineageOS; we just enable the default HAL impl and
+# point it at this device's node. Like the health HAL above, the default service is
+# re-homed /vendor -> /system_ext (patches/hardware_lineage_interfaces/) because we
+# ride the stock /vendor and build no vendor.img; device sepolicy labels it on
+# /system_ext (sepolicy/system_ext/hal_lineage_powershare_default.te). The node is
+# chowned to system + relabeled sysfs_wls_boost at boot (init.NX809J.rc + the HAL rc).
+# enabled/disabled default to "1"/"0" in the HAL Android.bp, which match this node.
+PRODUCT_PACKAGES += \
+    vendor.lineage.powershare-service.default
+$(call soong_config_set,lineage_powershare,powershare_path,/sys/class/qcom-battery/wireless_boost_en)
 
 # Deferred SELinux enforcing: flip to Enforcing at boot_completed (boots permissive
 # so the init-domain security HALs connect, then enforces). See enforcing/README.md.

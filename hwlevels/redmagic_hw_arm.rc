@@ -59,27 +59,37 @@ on property:persist.sys.cooling.level=1
 
 # ---- Shoulder triggers (SAR capacitive) ----
 # aw9620x mode_operation (from the vendor aw9620x.ko, 2026-09-27): 0 = no-op
-# (only records the number), 1 = low-power scan (REG_WST 0x1000000, STILL
-# reports KEY_F7/F8), 2 = active (0x3000000, what aw9620x_en_active sets after
-# the firmware load), 3 = stopped (REG_WST 0x0, no events). The stock rc's
-# "1 = off" never silenced anything. sar0 (i2c 9-0013) is the RIGHT trigger
-# (F7 -> BUTTON_R1), sar1 (20-0012) the LEFT (F8 -> BUTTON_L1).
+# (only records the number), 1 = scanning (REG_WST 0x1000000, reports KEY_F7/F8),
+# 2 = REG_WST 0x3000000, which written from sysfs leaves the channel FROZEN (no
+# scan, no IRQ -- measured 10-28; the 09-27 note called it "active"), 3 = stopped
+# (REG_WST 0x0, no events). The stock rc's
+# "1 = off" never silenced anything. sar0 (i2c 9-0013) is the LEFT trigger
+# (F7 -> BUTTON_L1), sar1 (20-0012) the RIGHT (F8 -> BUTTON_R1), as held for games
+# (labelled the wrong way round until 2026-12-17).
 #
 # The triggers are live ONLY while a GameSpace-listed game is in front
-# (persist.sys.power_mode_perf=1, set/cleared by GameSpace): outside games
-# BUTTON_R1/L1 leak into whatever is focused (Chromium pages history
-# back/forward on them). Each side's persist switch gates it on top.
-on property:persist.sys.power_mode_perf=1 && property:persist.sys.rm.trigger_left=1
-    write /sys/class/leds/sar1/mode_operation 2
-on property:persist.sys.power_mode_perf=1 && property:persist.sys.rm.trigger_right=1
-    write /sys/class/leds/sar0/mode_operation 2
-on property:persist.sys.power_mode_perf=0
+# (sys.rm.game_front=1, set/cleared by GameStateDispatcher for every listed game
+# whatever its game mode): outside games BUTTON_R1/L1 leak into whatever is
+# focused (Chromium pages history back/forward on them). Each side's persist
+# switch gates it on top (defaulted to 1 in device.mk). This used to key on
+# persist.sys.power_mode_perf, which GameSpace only sets for games in
+# Performance mode -- games added by hand default to Standard, so the
+# triggers never armed (XDA #363/#384/#385).
+# Arm with mode 1, NOT 2: measured 10-28 on the daily, mode 2 (REG_WST 0x3000000) freezes the
+# channel -- raw/diff never change and aw9620x_irq never fires, whatever mode came before --
+# while mode 1 (REG_WST 0x1000000) scans: squeezes reach diff ~60k-100k and raise the IRQ.
+# The 09-27 decode had 1 and 2 the wrong way round (only 3 = stopped was right).
+on property:sys.rm.game_front=1 && property:persist.sys.rm.trigger_left=1
+    write /sys/class/leds/sar0/mode_operation 1
+on property:sys.rm.game_front=1 && property:persist.sys.rm.trigger_right=1
+    write /sys/class/leds/sar1/mode_operation 1
+on property:sys.rm.game_front=0
     write /sys/class/leds/sar1/mode_operation 3
     write /sys/class/leds/sar0/mode_operation 3
 on property:persist.sys.rm.trigger_left=0
-    write /sys/class/leds/sar1/mode_operation 3
-on property:persist.sys.rm.trigger_right=0
     write /sys/class/leds/sar0/mode_operation 3
+on property:persist.sys.rm.trigger_right=0
+    write /sys/class/leds/sar1/mode_operation 3
 # The rules above fire at ~3.6 s, but the firmware load finishes ~3 s later
 # and aw9620x_en_active re-arms both chips; no game is in front this early,
 # so stop them again once the boot is done (power_mode_perf is normalised to

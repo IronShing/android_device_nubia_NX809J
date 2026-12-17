@@ -150,7 +150,23 @@ public class SettingsActivity extends Activity {
         // Map the shoulder triggers to on-screen taps (trigger_map daemon). When off,
         // the triggers only emit F7/F8 as before; when on, each fires a real touch at
         // the position set below. The per-side switches above still gate each trigger.
-        rmSwitch(controls, "Map triggers to touch (games)", "persist.sys.rm.trig_map", false);
+        // trigger_map taps nothing until a position is saved, so turning this on with none
+        // saved opens the picker instead of leaving the triggers silently dead.
+        {
+            LinearLayout row = labelledRow(controls, "Map triggers to touch (games)");
+            Switch sw = new Switch(this);
+            sw.setChecked(Prop.getBool("persist.sys.rm.trig_map", false));
+            sw.setOnCheckedChangeListener((v, on) -> {
+                Prop.set("persist.sys.rm.trig_map", on ? "1" : "0");
+                bumpRev();
+                if (on && !TriggerProfiles.anySaved(this)) {
+                    Toast.makeText(this, "Place L and R, then press OK. The triggers do nothing "
+                            + "until you do.", Toast.LENGTH_LONG).show();
+                    startActivity(new android.content.Intent(this, TriggerMapperActivity.class));
+                }
+            });
+            row.addView(sw);
+        }
         LinearLayout trigRow = labelledRow(controls, "Position the L / R touch targets");
         Button trigPos = new Button(this);
         trigPos.setText("Position");
@@ -158,9 +174,12 @@ public class SettingsActivity extends Activity {
                 startActivity(new android.content.Intent(this, TriggerMapperActivity.class)));
         trigRow.addView(trigPos);
         note(controls, "With mapping on, pressing a shoulder trigger taps the screen where you "
-                + "placed its L/R marker \u2014 e.g. the fire button in a shooter. The tap is injected "
+                + "placed its L/R marker (press OK there to save; without a saved position "
+                + "nothing is tapped) \u2014 e.g. the fire button in a shooter. Each game can have its own "
+                + "positions: pick the game at the top of that screen. Games without any use the "
+                + "default set. The tap is injected "
                 + "by the system on its own touch pointer, so it works alongside your thumbs with no "
-                + "lag. Left = F8, right = F7.");
+                + "lag. Left = F7, right = F8.");
 
         // ---- Magic slider (Settings.System, stock key) ----
         header(controls, "Magic slider");
@@ -214,10 +233,15 @@ public class SettingsActivity extends Activity {
         header(display, "Desktop");
         desktopRow(display);
 
+        // ---- Home clock (travelling) ----
+        header(display, "Home clock");
+        homeClockRows(display);
+
         // ---- Wake ----
         header(system, "Wake");
         addSwitch(system, getString(R.string.tile_fpwake), "persist.sys.fp_wake.enabled");
         addSwitch(system, getString(R.string.tile_dt2w), "persist.sys.dt2w.enabled");
+        cameraGestureRow(system);
 
         // ---- Privacy: per-app camera / mic / location guard ----
         header(privacy, "Privacy guard");
@@ -2021,6 +2045,117 @@ public class SettingsActivity extends Activity {
     }
 
     // ---------- desktop windowing (OverlayManager, not a property) ----------
+    /** Home zone picker + status bar / lock screen toggles; see HomeClockWidget. */
+    private void homeClockRows(LinearLayout root) {
+        final android.content.ContentResolver cr = getContentResolver();
+        LinearLayout zoneRow = labelledRow(root, "Home time zone");
+        final android.widget.Button zone = new android.widget.Button(this);
+        final Runnable label = () -> {
+            java.util.TimeZone tz = HomeClockWidget.homeZone(this);
+            zone.setText(tz == null ? "Off" : HomeClockWidget.cityName(tz));
+        };
+        label.run();
+        zone.setOnClickListener(v -> {
+            final java.util.List<String> ids = new java.util.ArrayList<>();
+            for (String id : java.util.TimeZone.getAvailableIDs()) {
+                // Region/City ids only (skips "EST", "Etc/GMT+3", "SystemV/..." and the like).
+                if (id.indexOf('/') > 0 && !id.startsWith("Etc/") && !id.startsWith("SystemV/")) {
+                    ids.add(id);
+                }
+            }
+            ids.sort((a, b) -> HomeClockWidget.cityName(java.util.TimeZone.getTimeZone(a))
+                    .compareToIgnoreCase(HomeClockWidget.cityName(java.util.TimeZone.getTimeZone(b))));
+            final String[] names = new String[ids.size() + 1];
+            names[0] = "Off";
+            final long now = System.currentTimeMillis();
+            for (int i = 0; i < ids.size(); i++) {
+                java.util.TimeZone tz = java.util.TimeZone.getTimeZone(ids.get(i));
+                int mins = tz.getOffset(now) / 60000;
+                names[i + 1] = HomeClockWidget.cityName(tz) + String.format(java.util.Locale.ROOT,
+                        "  (GMT%s%d:%02d)", mins < 0 ? "-" : "+", Math.abs(mins) / 60,
+                        Math.abs(mins) % 60);
+            }
+            new android.app.AlertDialog.Builder(this)
+                    .setTitle("Home time zone")
+                    .setItems(names, (d, which) -> {
+                        android.provider.Settings.Secure.putString(cr, HomeClockWidget.KEY_TZ,
+                                which == 0 ? "" : ids.get(which - 1));
+                        label.run();
+                        HomeClockWidget.updateAll(this);
+                    })
+                    .show();
+        });
+        zoneRow.addView(zone);
+        secureSwitch(root, "Show in status bar", HomeClockWidget.KEY_STATUS_BAR, true);
+        secureSwitch(root, "Show on lock screen", HomeClockWidget.KEY_LOCK_SCREEN, true);
+        note(root, "While you travel, shows the time at home under the clock: a small "
+                + "\u2302 line in the status bar and on the lock screen, and in the Home clock "
+                + "widget. Nothing appears while the phone's time zone matches home. Keep "
+                + "Settings > Date & time > Set time zone automatically on.");
+    }
+
+    /** Secure key read by SystemUI CameraIntents.getOverrideCameraPackage. */
+    private static final String KEY_CAMERA_GESTURE_PKG = "rm_camera_gesture_pkg";
+    private static final String STOCK_CAMERA = "com.android.camera";
+
+    /** Double-press power camera: stock NubiaCam by default, or any app with a secure camera. */
+    private void cameraGestureRow(LinearLayout root) {
+        final android.content.ContentResolver cr = getContentResolver();
+        final android.content.pm.PackageManager pm = getPackageManager();
+        LinearLayout row = labelledRow(root, "Double-press power opens");
+        final android.widget.Button pick = new android.widget.Button(this);
+        final Runnable label = () -> {
+            String pkg = android.provider.Settings.Secure.getString(cr, KEY_CAMERA_GESTURE_PKG);
+            if (android.text.TextUtils.isEmpty(pkg)) pkg = STOCK_CAMERA;
+            CharSequence name = pkg;
+            try {
+                name = pm.getApplicationLabel(pm.getApplicationInfo(pkg, 0));
+            } catch (android.content.pm.PackageManager.NameNotFoundException e) {
+                name = "Stock camera";
+            }
+            pick.setText(name);
+        };
+        label.run();
+        pick.setOnClickListener(v -> {
+            // Only apps that can open over the lock screen (secure camera) are offered.
+            final java.util.List<String> pkgs = new java.util.ArrayList<>();
+            final java.util.List<CharSequence> names = new java.util.ArrayList<>();
+            for (android.content.pm.ResolveInfo ri : pm.queryIntentActivities(
+                    new Intent(android.provider.MediaStore.INTENT_ACTION_STILL_IMAGE_CAMERA_SECURE),
+                    0)) {
+                String p = ri.activityInfo.packageName;
+                if (pkgs.contains(p)) continue;
+                pkgs.add(p);
+                names.add(ri.loadLabel(pm) + (STOCK_CAMERA.equals(p) ? " (stock)" : ""));
+            }
+            new android.app.AlertDialog.Builder(this)
+                    .setTitle("Double-press power opens")
+                    .setItems(names.toArray(new CharSequence[0]), (d, which) -> {
+                        String p = pkgs.get(which);
+                        // Stock = unset, so the ROM default applies.
+                        android.provider.Settings.Secure.putString(cr, KEY_CAMERA_GESTURE_PKG,
+                                STOCK_CAMERA.equals(p) ? "" : p);
+                        label.run();
+                    })
+                    .show();
+        });
+        row.addView(pick);
+        note(root, "The camera that double-pressing power (and the lock screen camera shortcut) "
+                + "opens. With more than one camera app installed, Android would otherwise ask "
+                + "which one to use, and that question can't be shown over the lock screen, so "
+                + "the phone asked you to unlock instead.");
+    }
+
+    private void secureSwitch(LinearLayout root, String title, final String key, boolean def) {
+        LinearLayout row = labelledRow(root, title);
+        Switch sw = new Switch(this);
+        sw.setChecked(android.provider.Settings.Secure.getInt(getContentResolver(), key,
+                def ? 1 : 0) != 0);
+        sw.setOnCheckedChangeListener((v, on) -> android.provider.Settings.Secure.putInt(
+                getContentResolver(), key, on ? 1 : 0));
+        row.addView(sw);
+    }
+
     private void desktopRow(LinearLayout root) {
         LinearLayout row = labelledRow(root, "Desktop on the phone screen");
         final Switch sw = new Switch(this);

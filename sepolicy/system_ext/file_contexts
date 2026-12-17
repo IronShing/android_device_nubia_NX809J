@@ -34,3 +34,13 @@
 /dev/socket/slider_uewake       u:object_r:slider_uewake_socket:s0
 /system_ext/bin/loudness         u:object_r:loudness_exec:s0
 /system_ext/bin/trigger_map      u:object_r:trigger_map_exec:s0
+
+# LineageOS PowerShare HAL (reverse wireless charging), re-homed /vendor -> /system_ext
+# so a coredomain can own it under enforcing. See hal_lineage_powershare_default.te.
+/system_ext/bin/hw/vendor\.lineage\.powershare-service\.default    u:object_r:hal_lineage_powershare_default_exec:s0
+
+# Reverse-charge control node. Relabeled (via init restorecon in
+# vendor.lineage.powershare-service.default.rc) from the stock vendor sysfs_healthd to
+# this plat type so the coredomain PowerShare HAL can write it under enforcing. sysfs
+# supports runtime relabel. See sysfs_wls_boost.te + hal_lineage_powershare_default.te.
+/sys/class/qcom-battery/wireless_boost_en    u:object_r:sysfs_wls_boost:s0

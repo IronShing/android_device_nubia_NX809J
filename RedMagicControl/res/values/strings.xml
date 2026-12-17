@@ -17,9 +17,12 @@
     <string name="tile_monitor_only">Monitor only</string>
     <string name="tile_privacy">Privacy guard</string>
     <string name="tile_chargesep">Charge separation</string>
+    <string name="tile_chargesep_gaming">On while gaming</string>
     <string name="off">Off</string>
     <string name="on">On</string>
     <string name="level_low">Low</string>
     <string name="level_med">Medium</string>
     <string name="level_high">High</string>
+    <string name="home_clock_widget_label">Home clock</string>
+    <string name="home_clock_widget_desc">Local time and date, plus your home time zone while you travel</string>
 </resources>

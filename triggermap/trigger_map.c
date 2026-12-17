@@ -2,8 +2,9 @@
 //
 // The two capacitive shoulder triggers are Awinic SAR sensors that emit plain
 // key events on their own evdev nodes:
-//     nubia_tgk_aw_sar0_ch0  -> KEY_F7   (RIGHT trigger)
-//     nubia_tgk_aw_sar1_ch0  -> KEY_F8   (LEFT  trigger)
+//     nubia_tgk_aw_sar0_ch0  -> KEY_F7   (LEFT  trigger)
+//     nubia_tgk_aw_sar1_ch0  -> KEY_F8   (RIGHT trigger)
+// Left/right as held for games: landscape, triggers along the top edge.
 // On stock RedMagicOS a Game Space service maps these to screen touches. That
 // service does not exist here, so by themselves the triggers only fire F7/F8,
 // which games ignore. Userspace remappers (input tap / sendevent) work but suffer
@@ -43,13 +44,15 @@
 //                                 so RedMagic Control (display-pixel space) and this
 //                                 daemon (touch-ABS space) need not share a resolution.
 //   ..._land                      the same four for landscape (portrait set is the
-//                                 fallback); sys.rm.trig_rot (0/1) picks the set.
+//                                 fallback); sys.rm.trig_rot (0..3) picks the set.
 //   persist.sys.rm.trig_map       "true"/"false"  master "map to touch" switch;
 //                                 when false the triggers keep firing F7/F8 only
 //                                 (init stops this daemon on 0).
 //   persist.sys.rm.trig_merge     "1" (default) merged engine, "0" legacy engine.
-//   persist.sys.power_mode_perf   "1" while a GameSpace game is in front (set by
-//                                 GameSpace). The merged engine only grabs the
+//   sys.rm.game_front             "1" while a GameSpace game is in front, any game
+//                                 mode (set by GameStateDispatcher; it used to be
+//                                 persist.sys.power_mode_perf, Performance-mode
+//                                 games only). The merged engine only grabs the
 //                                 panel while this is 1 -- outside games the real
 //                                 panel is untouched and the SARs are stopped by
 //                                 the rc anyway.
@@ -76,8 +79,10 @@
 
 #define TRIG_INPUT_PORT "trigger_map"
 #define REAL_TS_NAME    "synaptics_tcm_touch"
-#define SAR_RIGHT_NAME  "nubia_tgk_aw_sar0_ch0"   // KEY_F7
-#define SAR_LEFT_NAME   "nubia_tgk_aw_sar1_ch0"   // KEY_F8
+#define SAR_LEFT_NAME   "nubia_tgk_aw_sar0_ch0"
+#define SAR_RIGHT_NAME  "nubia_tgk_aw_sar1_ch0"
+#define SAR_LEFT_KEY    KEY_F7
+#define SAR_RIGHT_KEY   KEY_F8
 
 // Trigger indices. In LEGACY mode these are the MT slots on the standalone
 // device; in MERGED mode the trigger slot is physical_slot_count + index.
@@ -175,14 +180,13 @@ static void drain(int fd) {
 
 // Resolve the configured target of one trigger for the current orientation.
 // Returns 0 if the trigger is not positioned yet. RedMagic Control publishes
-// sys.rm.trig_rot (0 = portrait, 1 = landscape) from a display rotation
-// listener. The stored per-mille are already in the panel's OWN (native/portrait)
-// space -- the positioner did the rotation transform when it saved -- so we inject
-// them the same way in either orientation; the bit only selects WHICH physical
-// point (a given on-screen button sits at a different panel point in landscape
-// vs portrait).
+// sys.rm.trig_rot (Surface.ROTATION_*, 0..3) from a display rotation listener.
+// The stored per-mille are in the panel's OWN (native/portrait) space: the portrait
+// set for ROTATION_0 and the landscape set for ROTATION_90. Held the other way round
+// (180 / 270), the same on-screen spot is the point mirrored through the centre.
 static int trigger_target(int is_left, int *x, int *y) {
-    int land = (prop_int("sys.rm.trig_rot", 0) != 0);
+    int rot = prop_int("sys.rm.trig_rot", 0);   // Surface.ROTATION_*
+    int land = (rot == 1 || rot == 3);
     const char *kx = land ? (is_left ? "persist.sys.rm.trig_l_x_land" : "persist.sys.rm.trig_r_x_land")
                           : (is_left ? "persist.sys.rm.trig_l_x"      : "persist.sys.rm.trig_r_x");
     const char *ky = land ? (is_left ? "persist.sys.rm.trig_l_y_land" : "persist.sys.rm.trig_r_y_land")
@@ -190,12 +194,19 @@ static int trigger_target(int is_left, int *x, int *y) {
     int mx = prop_int(kx, -1);
     int my = prop_int(ky, -1);
     if (land && (mx < 0 || my < 0)) {   // landscape not positioned -> use portrait set
-        mx = prop_int(is_left ? "persist.sys.rm.trig_l_x" : "persist.sys.rm.trig_r_x", -1);
-        my = prop_int(is_left ? "persist.sys.rm.trig_l_y" : "persist.sys.rm.trig_r_y", -1);
+        // Same relative spot on the rotated screen (bottom left stays bottom left).
+        int px = prop_int(is_left ? "persist.sys.rm.trig_l_x" : "persist.sys.rm.trig_r_x", -1);
+        int py = prop_int(is_left ? "persist.sys.rm.trig_l_y" : "persist.sys.rm.trig_r_y", -1);
+        if (px < 0 || py < 0) return 0;
+        if (py > 1000) py = 1000;
+        mx = 1000 - py;
+        my = px;
     }
     if (mx < 0 || my < 0) return 0;   // not positioned yet
     if (mx > 1000) mx = 1000;
     if (my > 1000) my = 1000;
+    // Sets are stored for ROTATION_0 / ROTATION_90; the opposite way round is mirrored.
+    if (rot == 2 || rot == 3) { mx = 1000 - mx; my = 1000 - my; }
     *x = (int)((long)mx * g_max_x / 1000);   // per-mille -> panel ABS px
     *y = (int)((long)my * g_max_y / 1000);
     return 1;
@@ -539,6 +550,20 @@ static void merged_deactivate(struct merged *m, const char *why) {
     m->active = 0;
 }
 
+// True while either trigger key is down. Grabbing a SAR node mid-squeeze hides the release
+// from Android, which then counts the key as held forever and ignores every button combo
+// (volume down + power screenshot included) until it sees another press and release.
+static int sar_key_held(const struct merged *m) {
+    for (int t = 0; t < TRIG_SLOTS; t++) {
+        unsigned char keys[KEY_MAX / 8 + 1];
+        memset(keys, 0, sizeof(keys));
+        if (m->sar_fd[t] < 0 || ioctl(m->sar_fd[t], EVIOCGKEY(sizeof(keys)), keys) < 0) continue;
+        if ((keys[KEY_F7 / 8] >> (KEY_F7 % 8)) & 1) return 1;
+        if ((keys[KEY_F8 / 8] >> (KEY_F8 % 8)) & 1) return 1;
+    }
+    return 0;
+}
+
 static int merged_activate(struct merged *m) {
     if (m->active) return 1;
     drain(m->panel_fd);
@@ -610,9 +635,10 @@ int main(void) {
 
         int merge_wanted = panel_fd >= 0 && merge_fails < MERGE_MAX_FAILS &&
                            prop_bool("persist.sys.rm.trig_merge", 1);
-        int game_front   = prop_bool("persist.sys.power_mode_perf", 0);
+        int game_front   = prop_bool("sys.rm.game_front", 0);
         int map_on       = prop_bool("persist.sys.rm.trig_map", 0);
         int want_active  = merge_wanted && game_front && map_on;
+        if (want_active && !m.active && sar_key_held(&m)) want_active = 0;   // wait for release
 
         if (want_active) {
             off_since = 0;                  // a pending teardown is cancelled by the flap back
@@ -667,9 +693,8 @@ int main(void) {
             for (size_t k = 0; k < cnt; k++) {
                 const struct input_event *ev = &evs[k];
                 if (ev->type != EV_KEY) continue;
-                // Only KEY_F7 (right) / KEY_F8 (left); ignore the KEY_F1 the sensors also emit.
-                if (is_left && ev->code != KEY_F8) continue;
-                if (!is_left && ev->code != KEY_F7) continue;
+                // Only each side's own key; ignore the KEY_F1 the sensors also emit.
+                if (ev->code != (is_left ? SAR_LEFT_KEY : SAR_RIGHT_KEY)) continue;
                 if (ev->value != 0 && ev->value != 1) continue;   // no autorepeat
 
                 if (m.active) {

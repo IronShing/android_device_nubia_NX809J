@@ -1,12 +1,14 @@
 package com.nubia.rmcontrol;
 
 import android.content.BroadcastReceiver;
+import android.content.ComponentName;
 import android.content.Context;
 import android.content.Intent;
 import android.content.IntentFilter;
 import android.os.BatteryManager;
 import android.os.Handler;
 import android.os.HandlerThread;
+import android.service.quicksettings.TileService;
 import android.util.Log;
 
 /**
@@ -72,6 +74,7 @@ final class ChargeSeparation {
     private static final long POLL_MS = 2000L;
 
     private static Handler sH;
+    private static Context sCtx;
     private static boolean sScreenOff = false;
     private static boolean sScreenOffExpired = false;
     private static int sLevel = 100;
@@ -97,6 +100,7 @@ final class ChargeSeparation {
     private ChargeSeparation() { }
 
     static void start(Context ctx) {
+        sCtx = ctx.getApplicationContext();
         // The manual switch never survives a reboot; the persisted prop would otherwise hold
         // the charger off from post-fs-data on a phone that may sit on the charger all day.
         if (Prop.getBool(PROP_MANUAL, false)) {
@@ -193,5 +197,14 @@ final class ChargeSeparation {
         Log.i(TAG, "chargesep: " + (want ? "ON" : "OFF") + " (manual=" + manual + " game=" + game
                 + " level=" + sLevel + " min=" + min + " screenOff=" + sScreenOff
                 + (sScreenOffExpired ? " expired" : "") + ")");
+        // The tile shows the effective state, which changes without a tap when gaming turns
+        // separation on (XDA#355: bypass active at 3 W but the tile still showed off).
+        if (sCtx != null) {
+            try {
+                TileService.requestListeningState(sCtx, new ComponentName(sCtx, ChargeSepTile.class));
+            } catch (Throwable t) {
+                Log.w(TAG, "chargesep: tile refresh failed", t);
+            }
+        }
     }
 }

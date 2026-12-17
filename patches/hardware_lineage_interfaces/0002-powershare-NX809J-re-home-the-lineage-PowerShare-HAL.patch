@@ -1,0 +1,96 @@
+From 909534621587ac1285cef98a5db478d8e3481117 Mon Sep 17 00:00:00 2001
+From: IronShing <IronShing@users.noreply.github.com>
+Date: Sun, 6 Dec 2026 14:26:12 +0300
+Subject: [PATCH] powershare: NX809J: re-home the lineage PowerShare HAL to
+ /system_ext
+
+The NX809J rides the STOCK ZTE /vendor partition and ships a STOCK-derived
+/odm, so anything installed to those partitions is overwritten by the stock
+images and never reaches the device. Installing the PowerShare HAL as
+vendor/device_specific therefore makes it disappear entirely: the binary lands
+nowhere while all of the device policy points at /system_ext.
+
+/system_ext IS built and flashed on this device, and the device sepolicy
+labels the HAL there (device/nubia/NX809J/sepolicy/system_ext/file_contexts ->
+hal_lineage_powershare_default_exec, a coredomain, with the matching
+hal_lineage_powershare_default.te and sysfs_wls_boost.te).
+
+This backs the Quick Settings "Battery share" tile (PowerShareTile), wired in
+device.mk to /sys/class/qcom-battery/wireless_boost_en (1=on, 0=off) via the
+lineage_powershare soong config. Mirrors the health HAL re-home.
+
+  - Android.bp: vendor:true -> system_ext_specific
+  - .rc: exec /vendor/bin/hw -> /system_ext/bin/hw, and restorecon the
+    reverse-charge node (stock vendor labels it sysfs_healthd, a vendor type a
+    coredomain can neither name nor write; sysfs supports runtime relabel)
+  - vintf fragment: type="device" -> type="framework", required on system_ext
+
+NOTE: the AIDL NDK backend lib vendor.lineage.powershare-V1-ndk.so may need to
+be installed to /system_ext/lib64 (as with vendor.lineage.health-V2-ndk.so) if
+it is not already present there, or the HAL crash-loops with CANNOT LINK
+EXECUTABLE ... library not found.
+
+Co-Authored-By: Claude Opus 4.8 <noreply@anthropic.com>
+Claude-Session: https://claude.ai/code/session_01QRr3GvqD6vTkLFBCy38jby
+Change-Id: I948d44096bbfa60e0a7e40e568d176f1ec942633
+---
+ powershare/aidl/default/Android.bp                    |  9 ++++++++-
+ .../vendor.lineage.powershare-service.default.rc      | 11 ++++++++++-
+ .../vendor.lineage.powershare-service.default.xml     |  5 ++++-
+ 3 files changed, 22 insertions(+), 3 deletions(-)
+
+diff --git a/powershare/aidl/default/Android.bp b/powershare/aidl/default/Android.bp
+index ea632c2..bcf5e19 100644
+--- a/powershare/aidl/default/Android.bp
++++ b/powershare/aidl/default/Android.bp
+@@ -8,7 +8,14 @@ cc_binary {
+     vintf_fragments: ["vendor.lineage.powershare-service.default.xml"],
+     init_rc: ["vendor.lineage.powershare-service.default.rc"],
+     relative_install_path: "hw",
+-    vendor: true,
++    // NX809J: re-homed /vendor -> /system_ext. This device rides the STOCK ZTE
++    // /vendor and ships a STOCK-derived /odm, so a vendor/device_specific binary is
++    // overwritten and never reaches the phone; /system_ext is a partition we build
++    // and flash, and where the device sepolicy labels this binary
++    // (device/nubia/NX809J/sepolicy/system_ext/file_contexts ->
++    // hal_lineage_powershare_default_exec, a coredomain). Keep in sync with the .rc
++    // exec path and the vintf fragment (MUST be type="framework" on system_ext).
++    system_ext_specific: true,
+     cflags: select(soong_config_variable("lineage_powershare", "powershare_path"), {
+         any @ flag_val: ["-DPOWERSHARE_PATH=\"" + flag_val + "\""],
+         default: [],
+diff --git a/powershare/aidl/default/vendor.lineage.powershare-service.default.rc b/powershare/aidl/default/vendor.lineage.powershare-service.default.rc
+index 1c83dc7..8d3082b 100644
+--- a/powershare/aidl/default/vendor.lineage.powershare-service.default.rc
++++ b/powershare/aidl/default/vendor.lineage.powershare-service.default.rc
+@@ -1,4 +1,13 @@
+-service vendor.powershare-default /vendor/bin/hw/vendor.lineage.powershare-service.default
++service vendor.powershare-default /system_ext/bin/hw/vendor.lineage.powershare-service.default
+     class hal
+     user system
+     group system
++
++# NX809J: the reverse-charge node /sys/class/qcom-battery/wireless_boost_en is labeled
++# sysfs_healthd by the stock vendor policy — a vendor type this coredomain HAL can
++# neither name nor write. sysfs supports runtime relabel, so relabel just this FILE to
++# the plat type sysfs_wls_boost (device/nubia/NX809J/sepolicy/system_ext/sysfs_wls_boost.te
++# grants init relabelto; the relabelfrom is covered by sysfs_batt_charge_control.te).
++# DAC ownership (chown system system + 0664) is handled by init.NX809J.rc.
++on boot
++    restorecon /sys/class/qcom-battery/wireless_boost_en
+diff --git a/powershare/aidl/default/vendor.lineage.powershare-service.default.xml b/powershare/aidl/default/vendor.lineage.powershare-service.default.xml
+index d831b03..75a4b70 100644
+--- a/powershare/aidl/default/vendor.lineage.powershare-service.default.xml
++++ b/powershare/aidl/default/vendor.lineage.powershare-service.default.xml
+@@ -1,4 +1,7 @@
+-<manifest version="1.0" type="device">
++<!-- NX809J: type MUST be "framework" (not "device") because this HAL is installed to
++     /system_ext. A type="device" fragment on a system-side partition is rejected when
++     the manifests are assembled, and the service then never gets declared. -->
++<manifest version="1.0" type="framework">
+     <hal format="aidl">
+         <name>vendor.lineage.powershare</name>
+         <version>1</version>
+-- 
+2.55.0
+

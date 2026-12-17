@@ -49,6 +49,7 @@ public class RmApp extends Application {
 
         // Fast charging is the other time this device gets hot while nobody is holding it.
         // No-op unless the user enables it (persist.sys.rm.chargecool).
+        LevelTiles.start(this);
         ChargeCooling.start(this);
         ChargeSeparation.start(this);
 
@@ -78,6 +79,9 @@ public class RmApp extends Application {
         // Under-display selfie camera: black out the pixels above the sensor while a third-party
         // app streams from it (stock SystemUI does this; AOSP SystemUI does not). See UdcMask.
         UdcMask.start(this);
+
+        // Per-game trigger positions; switched by the foreground watcher started below.
+        TriggerProfiles.start(this);
 
         // Game super-resolution / frame interpolation (Qualcomm GPP on the NPU). The live
         // vendor.gpp.* properties do not persist, so re-issue the user's choice every boot.

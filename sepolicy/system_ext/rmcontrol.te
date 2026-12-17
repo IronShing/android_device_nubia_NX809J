@@ -30,3 +30,8 @@ get_prop(system_app, remote_prov_prop)
 # read, so a slide with the screen off wakes it immediately (see slider_uewake.te).
 allow system_app slider_uewake_socket:sock_file write;
 allow system_app slider_uewake:unix_stream_socket connectto;
+
+# GameStateDispatcher (system_server) publishes sys.rm.game_front for every listed game in
+# front, any game mode; redmagic_hw_arm.rc arms the shoulder-trigger SAR chips on it and
+# trigger_map reads it (XDA #363/#384/#385).
+set_prop(system_server, rm_ctrl_prop)

@@ -1,0 +1,28 @@
+# Copyright (C) 2026 The LineageOS Project
+# SPDX-License-Identifier: Apache-2.0
+#
+# Plat-private sysfs type for the reverse-wireless-charging control node
+# /sys/class/qcom-battery/wireless_boost_en. The stock vendor policy genfs-labels it
+# sysfs_healthd (a bare vendor type a coredomain can neither name nor write), so the
+# system_ext PowerShare HAL (hal_lineage_powershare_default, a coredomain) cannot be
+# granted access directly. sysfs supports runtime relabel (verified on the sibling
+# battery_charging_enabled node), so we relabel just this file to this plat type at
+# boot via init restorecon (powershare .rc) and grant the HAL write (see
+# hal_lineage_powershare_default.te).
+#
+# Own type (not sysfs_batteryinfo) because system/sepolicy domain.te neverallows
+# platform WRITE to sysfs_batteryinfo (read-only); PowerShare needs write.
+#
+# NOTE: the matching init relabelFROM rule — allow init { sysfs_type
+# -sysfs_devices_cs_etm }:file relabelfrom; — already lives in
+# sysfs_batt_charge_control.te and covers relabeling this node away from sysfs_healthd,
+# so only the relabelTO for the new type is needed here.
+
+type sysfs_wls_boost, fs_type, sysfs_type;
+
+allow init sysfs_wls_boost:file relabelto;
+# init also chowns/chmods the node (system:system 0664) from the PowerShare HAL's
+# system_ext .rc, in the same `on boot` block right after the relabel above, so the
+# system-uid HAL can write it. vendor_init (init.NX809J.rc) cannot setattr a plat type,
+# so the DAC fix must live in the init domain alongside the relabel. setattr = chown+chmod.
+allow init sysfs_wls_boost:file setattr;

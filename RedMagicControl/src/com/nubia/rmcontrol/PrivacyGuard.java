@@ -221,6 +221,7 @@ final class PrivacyGuard {
     private static final String KEY_AA = "aa:";          // + pkg -> boolean: lift mic/loc during Android Auto
     private static final String KEY_CALLASK = "callask:"; // + pkg -> boolean: ask even during its calls
     private static final String KEY_CALLBOUND = "call:"; // + pkg:bit -> boolean: allowance ends with the call
+    private static final String KEY_SCREENBOUND = "scr:"; // + pkg:bit -> boolean: allowance came from a screen rule
     /** Safety cap on a call-bound allowance in case every "call ended" signal is missed. */
     private static final long CALL_ALLOW_CAP_MS = 6 * 60 * 60 * 1000L;
     /** Re-check the call signals this often while a call-bound allowance is up. */
@@ -587,7 +588,7 @@ final class PrivacyGuard {
             final long ms = autoAllowMs(ctx, pkg, cn.getClassName(), b);
             if (ms > 0) {
                 Log.i(TAG, "screen rule hit: " + cn.flattenToShortString() + " " + permWord(b));
-                allowFor(ctx, pkg, b, ms);
+                allowForScreen(ctx, pkg, b, ms);
             }
         }
     }
@@ -626,6 +627,15 @@ final class PrivacyGuard {
     }
 
     private static String untilKey(String pkg, int bit) { return KEY_UNTIL + pkg + ":" + bit; }
+    private static String screenKey(String pkg, int bit) { return KEY_SCREENBOUND + pkg + ":" + bit; }
+
+    /** Lift for a screen rule: same as allowFor, but marked so its end is not presented as an
+     *  allowance the user gave (2026-10-26: WhatsApp's call screen rule ended with an alerting
+     *  "camera access ended" prompt the user never asked for). */
+    private static void allowForScreen(Context ctx, String pkg, int bit, long ms) {
+        allowFor(ctx, pkg, bit, ms);
+        prefs(ctx).edit().putBoolean(screenKey(pkg, bit), true).apply();
+    }
 
     /** Wall-clock deadline this one permission is temporarily allowed until, or 0. */
     static long allowedUntil(Context ctx, String pkg, int bit) {
@@ -643,7 +653,7 @@ final class PrivacyGuard {
     /** Temporarily un-guard ONE permission of an app for ms milliseconds. */
     static void allowFor(Context ctx, String pkg, int bit, long ms) {
         prefs(ctx).edit().putLong(untilKey(pkg, bit), System.currentTimeMillis() + ms)
-                .remove(callKey(pkg, bit)).apply();
+                .remove(callKey(pkg, bit)).remove(screenKey(pkg, bit)).apply();
         Log.i(TAG, "allow " + pkg + " " + permWord(bit) + " for " + (ms / 1000) + " s");
         synchronized (sIgnored) { sIgnored.remove(pkg + ":" + bit); }   // the user answered
         apply(ctx);
@@ -656,7 +666,7 @@ final class PrivacyGuard {
      *  "+5" never shortens a window that still has more than 5 min left. */
     static void allowExtend(Context ctx, String pkg, int bit, long addMs) {
         final long base = Math.max(System.currentTimeMillis(), prefs(ctx).getLong(untilKey(pkg, bit), 0));
-        prefs(ctx).edit().putLong(untilKey(pkg, bit), base + addMs).apply();
+        prefs(ctx).edit().putLong(untilKey(pkg, bit), base + addMs).remove(screenKey(pkg, bit)).apply();
         Log.i(TAG, "extend " + pkg + " " + permWord(bit) + " +" + (addMs / 1000) + " s");
         apply(ctx);
         cancelNotification(ctx, pkg);
@@ -668,14 +678,20 @@ final class PrivacyGuard {
     static void onAllowExpired(Context ctx, String pkg, int bit) {
         if (prefs(ctx).getLong(untilKey(pkg, bit), 0) > System.currentTimeMillis()) return;  // was extended
         final boolean callBound = prefs(ctx).getBoolean(callKey(pkg, bit), false);
-        prefs(ctx).edit().remove(untilKey(pkg, bit)).remove(callKey(pkg, bit)).apply();
+        final boolean screenBound = prefs(ctx).getBoolean(screenKey(pkg, bit), false);
+        prefs(ctx).edit().remove(untilKey(pkg, bit)).remove(callKey(pkg, bit))
+                .remove(screenKey(pkg, bit)).apply();
         ctx.getSystemService(NotificationManager.class).cancel(pkg, bit);   // the countdown notif
         apply(ctx);                                                          // re-guard the bit
         markReguarded(pkg);
         if (callBound) { Log.i(TAG, "call allowance cap hit " + pkg + " " + permWord(bit)); return; }
         if ((maskOf(ctx, pkg) & bit) != 0) {                                 // still guarded → offer renew
             final long auto = autoAllowForTop(ctx, pkg, bit);
-            if (auto > 0) { allowFor(ctx, pkg, bit, auto); return; }         // its screen is still up: renew
+            if (auto > 0) { allowForScreen(ctx, pkg, bit, auto); return; }   // its screen is still up: renew
+            if (screenBound) {                                               // the rule's own lift: nothing to ask
+                Log.i(TAG, "screen-rule allowance ended quietly " + pkg + " " + permWord(bit));
+                return;
+            }
             // Contacts/photos/files/...: only worth a renew offer while the app is being used;
             // otherwise it simply asks again (on screen) the next time it needs them.
             if (!isSensorBit(bit)) {
@@ -791,7 +807,7 @@ final class PrivacyGuard {
     /** Lift one permission until the call ends (capped), with a quiet "until the call ends" note. */
     private static void allowForCall(Context ctx, String pkg, int bit) {
         prefs(ctx).edit().putLong(untilKey(pkg, bit), System.currentTimeMillis() + CALL_ALLOW_CAP_MS)
-                .putBoolean(callKey(pkg, bit), true).apply();
+                .putBoolean(callKey(pkg, bit), true).remove(screenKey(pkg, bit)).apply();
         apply(ctx);
         cancelNotification(ctx, pkg);
         notifyCallAllowed(ctx, pkg, bit);
@@ -969,6 +985,7 @@ final class PrivacyGuard {
         sHandler = new Handler(ht.getLooper());
         sApp = ctx.getApplicationContext();
         startForegroundWatch(ctx.getApplicationContext());
+        try { SpeechWatch.start(ctx); } catch (Throwable t) { Log.w(TAG, "SpeechWatch", t); }
         // A call-bound allowance left from before a restart: resume watching for its end.
         if (!callBoundPkgs(sApp).isEmpty()) sHandler.postDelayed(sCallPoll, CALL_POLL_MS);
         final AppOpsManager aom = ctx.getSystemService(AppOpsManager.class);
@@ -1248,6 +1265,7 @@ final class PrivacyGuard {
             nb.addAction(new Notification.Action.Builder(null, mins + " min", allow).build());
         }
         nb.addAction(new Notification.Action.Builder(null, "Always block", muteIntent(ctx, pkg, bit)).build());
+        quietDuringCall(ctx, pkg, nb);
         nm.notify(pkg, 0, nb.build());
         synchronized (sIgnored) {                          // counts as ignored until answered
             final Integer n = sIgnored.get(throttleKey);
@@ -1301,6 +1319,7 @@ final class PrivacyGuard {
                 .setOnlyAlertOnce(true)
                 .setUsesChronometer(true)
                 .setChronometerCountDown(true)
+                .setSilent(true)                       // status, not an alert (it rang over WA calls)
                 .setWhen(until);
         for (long ms : ALLOW_CHOICES_MS) {
             final int mins = (int) (ms / 60000);
@@ -1337,7 +1356,22 @@ final class PrivacyGuard {
             nb.addAction(new Notification.Action.Builder(null, mins + " min", allow).build());
         }
         nb.addAction(new Notification.Action.Builder(null, "Always block", muteIntent(ctx, pkg, bit)).build());
+        quietDuringCall(ctx, pkg, nb);
         nm.notify(pkg, bit, nb.build());
+    }
+
+    /**
+     * No sound while a call rings or runs: a guard alert's sound takes audio focus from the
+     * ringtone, and WhatsApp stops ringing for good when it loses focus (10-22: the caller seemed
+     * to hang up after one ring). The notification still shows.
+     */
+    private static void quietDuringCall(Context ctx, String pkg, Notification.Builder nb) {
+        try {
+            final android.media.AudioManager am = ctx.getSystemService(android.media.AudioManager.class);
+            final boolean inCall = (am != null && am.getMode() != android.media.AudioManager.MODE_NORMAL)
+                    || CallDetect.of(ctx, pkg) != CallDetect.NONE;
+            if (inCall) nb.setSilent(true);
+        } catch (Throwable t) { Log.w(TAG, "quietDuringCall", t); }
     }
 
     static String label(Context ctx, String pkg) {

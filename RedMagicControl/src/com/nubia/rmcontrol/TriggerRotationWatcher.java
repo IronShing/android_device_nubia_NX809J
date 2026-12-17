@@ -1,7 +1,8 @@
 /*
  * SPDX-License-Identifier: Apache-2.0
- * Publishes the internal display's orientation to sys.rm.trig_rot (0 = portrait,
- * 1 = landscape) so the trigger_map daemon can select the matching per-orientation
+ * Publishes the internal display's rotation to sys.rm.trig_rot (the
+ * Surface.ROTATION_* value, 0..3; 1 and 3 are the two landscape directions)
+ * so the trigger_map daemon can select the matching per-orientation
  * touch-target set (portrait vs landscape). sys.rm.* is the same rm_ctrl_prop
  * context RedMagic Control already writes, and it is NOT a persist prop, so this
  * updates on every rotation without any flash wear. Event-driven (DisplayListener),
@@ -12,7 +13,6 @@ package com.nubia.rmcontrol;
 import android.content.Context;
 import android.hardware.display.DisplayManager;
 import android.view.Display;
-import android.view.Surface;
 
 final class TriggerRotationWatcher {
 
@@ -32,9 +32,7 @@ final class TriggerRotationWatcher {
     private static void publish(DisplayManager dm) {
         Display d = dm.getDisplay(Display.DEFAULT_DISPLAY);
         if (d == null) return;
-        int r = d.getRotation();
-        boolean land = (r == Surface.ROTATION_90 || r == Surface.ROTATION_270);
-        Prop.set("sys.rm.trig_rot", land ? "1" : "0");
+        Prop.set("sys.rm.trig_rot", Integer.toString(d.getRotation()));
     }
 
     private TriggerRotationWatcher() {}

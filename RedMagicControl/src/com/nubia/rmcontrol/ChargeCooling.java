@@ -5,6 +5,7 @@ import android.content.Context;
 import android.content.Intent;
 import android.content.IntentFilter;
 import android.os.BatteryManager;
+import android.os.SystemClock;
 import android.util.Log;
 
 /**
@@ -48,10 +49,17 @@ final class ChargeCooling {
 
     private static final int DEFAULT_ON_UA = 2000000;   // 2 A
     private static final int OFF_MARGIN_UA = 400000;    // hysteresis: off 0.4 A below on
+    // While plugged in, current must stay below the off threshold this long before we let go.
+    // Battery current is charger input MINUS what the phone is using, so using the phone on the
+    // charger swings it across any fixed threshold every few seconds: XDA#355 logged release /
+    // re-hold every 8-40 s, i.e. the fan dropping to off and back to 4 the whole time.
+    private static final long RELEASE_HOLD_MS = 120_000L;
 
     private static boolean sHolding = false;
     /** Which active value we last published ("1" fixed / "2" auto), so a mode change re-fires. */
     private static String sHeldMode = "";
+    /** elapsedRealtime when current first fell below the off threshold while holding; 0 = not. */
+    private static long sBelowSince = 0;
     private static BatteryManager sBm;
 
     private ChargeCooling() { }
@@ -60,6 +68,7 @@ final class ChargeCooling {
         sBm = ctx.getSystemService(BatteryManager.class);
         final BroadcastReceiver rx = new BroadcastReceiver() {
             @Override public void onReceive(Context c, Intent i) {
+                LevelTiles.pollFan();
                 final int status = i.getIntExtra(BatteryManager.EXTRA_STATUS, -1);
                 evaluate(status == BatteryManager.BATTERY_STATUS_CHARGING
                         || status == BatteryManager.BATTERY_STATUS_FULL);
@@ -100,7 +109,19 @@ final class ChargeCooling {
             release();                       // toggled off mid-charge
             return;
         }
-        if (charging && isFastCharging()) hold(); else release();
+        if (!charging) {                     // unplugged / not charging: let go at once
+            release();
+            return;
+        }
+        if (isFastCharging()) {
+            sBelowSince = 0;
+            hold();
+            return;
+        }
+        if (!sHolding) return;
+        final long now = SystemClock.elapsedRealtime();
+        if (sBelowSince == 0) sBelowSince = now;
+        if (now - sBelowSince >= RELEASE_HOLD_MS) release();
     }
 
     private static boolean isFastCharging() {
@@ -128,6 +149,7 @@ final class ChargeCooling {
     }
 
     private static void release() {
+        sBelowSince = 0;
         if (!sHolding) return;
         Prop.set(PROP_ACTIVE, "0");
         sHolding = false;

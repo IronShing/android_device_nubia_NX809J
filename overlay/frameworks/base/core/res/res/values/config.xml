@@ -171,10 +171,13 @@
     <integer name="config_externalDisplayBaseDensityAt1080p">160</integer>
     <string name="config_defaultListenerAccessPackages" translatable="false">com.google.android.projection.gearhead</string>
     <!-- FeliCa/Osaifu-Keitai (XDA #190): com.felicanetworks.mfm.main's <queries> does not list Play,
-         so Google login fails (032016) unless Play is force-queryable. Keep AOSP defaults + Play. -->
+         so Google login fails (032016) unless Play is force-queryable. Keep AOSP defaults + Play.
+         Glimpse: GCam's "Gallery" setting looks it up by package name (else "install Google
+         Photos"); custom_rom_hide still hides it from every other app (AppsFilterBase). -->
     <string-array name="config_forceQueryablePackages" translatable="false">
         <item>com.android.settings</item>
         <item>com.android.providers.settings</item>
         <item>com.android.vending</item>
+        <item>org.lineageos.glimpse</item>
     </string-array>
 </resources>

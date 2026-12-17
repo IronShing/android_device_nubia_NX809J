@@ -1,0 +1,38 @@
+# Copyright (C) 2026 The LineageOS Project
+# SPDX-License-Identifier: Apache-2.0
+#
+# System-side (coredomain) domain for the LineageOS PowerShare HAL
+# (vendor.lineage.powershare-service.default = IPowerShare), which backs the
+# "Battery share" / reverse-wireless-charging Quick Settings tile (PowerShareTile).
+#
+# Upstream Lineage ships this domain VENDOR-side
+# (device/lineage/sepolicy/common/vendor/hal_lineage_powershare_default.te, exec
+# type = vendor_file_type). On NX809J that policy is DISCARDED: this device rides
+# the stock ZTE /vendor and builds no vendor.img, so BOARD_VENDOR_SEPOLICY_DIRS
+# never reaches the device. We therefore home the HAL on /system_ext (a partition
+# we build+flash) and give it a coredomain here, shipped via
+# SYSTEM_EXT_PRIVATE_SEPOLICY_DIRS. Identical treatment to the lineage health HAL
+# (see hal_lineage_health_default.te). The shared client/server attribute, the
+# service type and service_contexts entry live in
+# device/lineage/sepolicy/common/dynamic and are routed system-side by
+# TARGET_USES_PREBUILT_VENDOR_SEPOLICY := true (BoardConfig.mk).
+
+type hal_lineage_powershare_default, domain, coredomain;
+type hal_lineage_powershare_default_exec, exec_type, system_file_type, file_type;
+
+init_daemon_domain(hal_lineage_powershare_default)
+hal_server_domain(hal_lineage_powershare_default, hal_lineage_powershare)
+
+binder_call(hal_lineage_powershare_default, servicemanager)
+
+# The HAL reads/writes /sys/class/qcom-battery/wireless_boost_en (1=on, 0=off). The
+# stock vendor file_contexts labels that node (and its parent dir) sysfs_healthd — a
+# vendor type a coredomain cannot name. The HAL's system_ext .rc relabels just the
+# FILE at boot to the plat type sysfs_wls_boost (see sysfs_wls_boost.te +
+# vendor.lineage.powershare-service.default.rc restorecon); grant rw on it here.
+# (DAC is handled separately: init.NX809J.rc chowns the node to system.)
+allow hal_lineage_powershare_default sysfs_wls_boost:file rw_file_perms;
+# The parent dir /sys/class/qcom-battery stays the stock vendor sysfs_healthd, so
+# opening the file needs search on it; sysfs_healthd is not nameable system-side, so
+# traverse via the public sysfs_type attribute — search-only, the narrowest handle.
+allow hal_lineage_powershare_default sysfs_type:dir search;

@@ -8,4 +8,9 @@
     <!-- Screen-off finger-down on the ultrasonic UDFPS: the Synaptics touch driver reports it
          as this kobject uevent in low-power gesture mode (armed by fp_uewake). -->
     <string name="config_udfpsFingerDownUevent" translatable="false">aod_areameet_down=true</string>
+
+    <!-- Double-press power / lock screen camera: stock NubiaCam unless RedMagic Control picks
+         another (Secure rm_camera_gesture_pkg). Without a package, a second camera (GCam) makes
+         the secure camera intent resolve to the chooser and the gesture asks to unlock. -->
+    <string name="config_cameraGesturePackage" translatable="false">com.android.camera</string>
 </resources>

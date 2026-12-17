@@ -207,7 +207,9 @@ final class GamePostProcessing {
     private static void foreground(String pkg) {
         if (pkg.equals(sForeground)) return;
         sForeground = pkg;
-        if (sCtx != null) applyFor(sCtx, pkg);
+        if (sCtx == null) return;
+        applyFor(sCtx, pkg);
+        TriggerProfiles.onForeground(sCtx, pkg);
     }
 
     /** Qualcomm's allowlist: package, upscale (0-2), interp (0/1). Comments start with '#'. */

@@ -28,7 +28,7 @@ final class Prop {
     }
 
     static void set(String key, String val) {
-        try { SystemProperties.set(key, val); }
+        try { SystemProperties.set(key, val); LevelTiles.onPropSet(key); }
         catch (Throwable t) { Log.e("RMControl", "Prop.set " + key + "=" + val + " failed", t); }
     }
 

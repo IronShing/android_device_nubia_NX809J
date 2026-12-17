@@ -2,6 +2,8 @@
  * SPDX-License-Identifier: Apache-2.0
  * NX809J shoulder-trigger touch-position picker.
  *
+ * Positions are kept per game, plus a default set: see TriggerProfiles.
+ *
  * Full-screen positioner for the L/R targets the trigger_map daemon taps when a
  * shoulder trigger is pressed. Two draggable markers.
  *
@@ -11,10 +13,10 @@
  * per-mille space:
  *     portrait :  persist.sys.rm.trig_{l,r}_{x,y}
  *     landscape:  persist.sys.rm.trig_{l,r}_{x,y}_land
- * The picker converts the on-screen drag position to native-panel per-mille using the
- * current display rotation, and edits whichever set matches the orientation it is shown
- * in. Rotate the device to set the other one. The daemon injects native per-mille directly
- * and only needs a portrait/landscape bit (sys.rm.trig_rot) to choose the set.
+ * The landscape set is always stored as the panel point for ROTATION_90, and the portrait
+ * set for ROTATION_0, whichever way round the phone is held here. The daemon reads the
+ * real rotation from sys.rm.trig_rot and mirrors the point for 270 / 180, so one saved
+ * set works in both landscape directions.
  *
  * A full-screen picker (not a floating overlay) keeps this permission-free.
  */
@@ -29,20 +31,42 @@ import android.view.Gravity;
 import android.view.MotionEvent;
 import android.view.Surface;
 import android.view.View;
+import android.widget.AdapterView;
+import android.widget.ArrayAdapter;
 import android.widget.Button;
 import android.widget.FrameLayout;
 import android.widget.LinearLayout;
+import android.widget.Spinner;
 import android.widget.TextView;
 import android.widget.Toast;
+
+import java.util.ArrayList;
+import java.util.List;
 
 public class TriggerMapperActivity extends Activity {
 
     private PickerView picker;
 
+    private static final String STATE_PKG = "pkg";
+
+    /** Whose positions are being edited: a game's package, or TriggerProfiles.DEFAULT. */
+    private String pkg = TriggerProfiles.DEFAULT;
+
+    @Override protected void onSaveInstanceState(Bundle out) {
+        super.onSaveInstanceState(out);
+        out.putString(STATE_PKG, pkg);   // rotating to the other set recreates the activity
+    }
+
     @Override protected void onCreate(Bundle b) {
         super.onCreate(b);
         FrameLayout root = new FrameLayout(this);
         root.setBackgroundColor(0xCC000000);
+
+        // Start on the game played last: that is the one the user just left to come here.
+        final List<String> pkgs = new ArrayList<>(TriggerProfiles.games(this));
+        pkgs.add(0, TriggerProfiles.DEFAULT);
+        final String want = b != null ? b.getString(STATE_PKG) : TriggerProfiles.lastGame(this);
+        if (want != null && pkgs.contains(want)) pkg = want;
 
         picker = new PickerView(this);
         root.addView(picker, new FrameLayout.LayoutParams(
@@ -53,14 +77,54 @@ public class TriggerMapperActivity extends Activity {
                         ? "Editing LANDSCAPE positions."
                         : "Editing PORTRAIT positions.")
                 + "\nDrag L and R to where each shoulder trigger should tap.\n"
-                + "L = left trigger (F8), R = right trigger (F7).\n"
+                + "L = left trigger, R = right trigger.\n"
                 + "Rotate the device to set the other orientation.");
         hint.setTextColor(0xFFFFFFFF);
         hint.setPadding(48, 96, 48, 0);
+
+        final Button reset = new Button(this);
+        reset.setText("Use default");
+        reset.setOnClickListener(v -> {
+            TriggerProfiles.clear(this, pkg);
+            Toast.makeText(this, "This game uses the default positions again",
+                    Toast.LENGTH_SHORT).show();
+            finish();
+        });
+
+        final List<String> names = new ArrayList<>();
+        for (String p : pkgs) {
+            final String label = GamePostProcessing.installedLabel(this, p);
+            names.add(p.equals(TriggerProfiles.DEFAULT) ? "Default (all other games)"
+                    : label != null ? label : p);
+        }
+        final Spinner game = new Spinner(this);
+        game.setAdapter(new ArrayAdapter<>(this,
+                android.R.layout.simple_spinner_dropdown_item, names));
+        game.setSelection(pkgs.indexOf(pkg));
+        game.setOnItemSelectedListener(new AdapterView.OnItemSelectedListener() {
+            @Override public void onItemSelected(AdapterView<?> a, View v, int pos, long id) {
+                final boolean changed = !pkg.equals(pkgs.get(pos));
+                pkg = pkgs.get(pos);
+                reset.setVisibility(!pkg.equals(TriggerProfiles.DEFAULT)
+                        && TriggerProfiles.hasOwn(TriggerMapperActivity.this, pkg)
+                        ? View.VISIBLE : View.GONE);
+                // The first callback is only the initial selection: keep any drag in progress.
+                if (changed) picker.load();
+            }
+            @Override public void onNothingSelected(AdapterView<?> a) {}
+        });
+        final LinearLayout top = new LinearLayout(this);
+        top.setOrientation(LinearLayout.VERTICAL);
+        top.setGravity(Gravity.CENTER_HORIZONTAL);
+        top.setPadding(0, 96, 0, 0);
+        top.addView(game, new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT));
+        hint.setPadding(48, 0, 48, 0);
+        top.addView(hint);
         FrameLayout.LayoutParams hlp = new FrameLayout.LayoutParams(
                 FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.WRAP_CONTENT);
         hlp.gravity = Gravity.TOP;
-        root.addView(hint, hlp);
+        root.addView(top, hlp);
 
         LinearLayout bar = new LinearLayout(this);
         bar.setOrientation(LinearLayout.HORIZONTAL);
@@ -72,10 +136,14 @@ public class TriggerMapperActivity extends Activity {
         save.setText(android.R.string.ok);
         save.setOnClickListener(v -> { picker.save(); Toast.makeText(this,
                 (picker.isLandscape() ? "Landscape" : "Portrait")
-                        + " trigger positions saved", Toast.LENGTH_SHORT).show(); finish(); });
+                        + " trigger positions saved"
+                        + (picker.isLandscape()
+                                || TriggerProfiles.get(this, pkg, true) != null ? ""
+                            : ". For landscape games, set them in landscape too."), Toast.LENGTH_SHORT).show(); finish(); });
         LinearLayout.LayoutParams w = new LinearLayout.LayoutParams(0,
                 LinearLayout.LayoutParams.WRAP_CONTENT, 1f);
         bar.addView(cancel, w);
+        bar.addView(reset, new LinearLayout.LayoutParams(w));
         bar.addView(save, new LinearLayout.LayoutParams(w));
         FrameLayout.LayoutParams blp = new FrameLayout.LayoutParams(
                 FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.WRAP_CONTENT);
@@ -91,7 +159,6 @@ public class TriggerMapperActivity extends Activity {
         private final Paint rPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
         private final Paint txt = new Paint(Paint.ANTI_ALIAS_FLAG);
         private final float r = 64f;
-        private final int rot;           // Surface.ROTATION_*
         private final boolean land;
         // On-screen (view) per-mille (0..1000). Stored/loaded values are native-panel
         // per-mille; convert on the way in/out.
@@ -100,50 +167,55 @@ public class TriggerMapperActivity extends Activity {
 
         PickerView(android.content.Context c) {
             super(c);
-            rot = TriggerMapperActivity.this.getWindowManager()
+            int rot = TriggerMapperActivity.this.getWindowManager()
                     .getDefaultDisplay().getRotation();
             land = (rot == Surface.ROTATION_90 || rot == Surface.ROTATION_270);
             lPaint.setColor(0xFFE53935); rPaint.setColor(0xFF1E63E9);
             txt.setColor(Color.WHITE); txt.setTextSize(44f); txt.setTextAlign(Paint.Align.CENTER);
-            String sfx = land ? "_land" : "";
-            // Load native-panel per-mille, convert to view space for editing.
-            int[] l = nativeToView(Prop.getInt("persist.sys.rm.trig_l_x" + sfx, land ? -1 : 150),
-                                   Prop.getInt("persist.sys.rm.trig_l_y" + sfx, land ? -1 : 850));
-            int[] rr = nativeToView(Prop.getInt("persist.sys.rm.trig_r_x" + sfx, land ? -1 : 850),
-                                    Prop.getInt("persist.sys.rm.trig_r_y" + sfx, land ? -1 : 850));
-            // Sensible defaults when a set is unset (esp. the first time in landscape).
-            lxM = l[0]  < 0 ? 150 : l[0];  lyM = l[1]  < 0 ? 850 : l[1];
-            rxM = rr[0] < 0 ? 850 : rr[0]; ryM = rr[1] < 0 ? 850 : rr[1];
+            load();
+        }
+
+        /** Show the chosen game's set, else the default one, else bottom left / right. */
+        void load() {
+            int[] v = TriggerProfiles.get(TriggerMapperActivity.this, pkg, land);
+            if (v == null) {
+                v = TriggerProfiles.get(TriggerMapperActivity.this, TriggerProfiles.DEFAULT, land);
+            }
+            // Stored values are native-panel per-mille; edit in view space.
+            int[] l = v == null ? new int[]{150, 850} : nativeToView(v[0], v[1]);
+            int[] rr = v == null ? new int[]{850, 850} : nativeToView(v[2], v[3]);
+            lxM = l[0]; lyM = l[1]; rxM = rr[0]; ryM = rr[1];
+            dragging = 0;
+            invalidate();
         }
 
         boolean isLandscape() { return land; }
 
-        // --- rotation transform between on-screen (view) per-mille and native-panel
-        // (portrait) per-mille. The panel is physically portrait; ROTATION_90/270 swap axes.
-        // If landscape targets come out mirrored on device, swap the ROTATION_90 and
-        // ROTATION_270 cases here (single, self-contained change).
+        // --- transform between on-screen per-mille and the stored panel (portrait)
+        // per-mille. InputFlinger at ROTATION_90: screenX = panelY, screenY = 1000 - panelX.
+        // Only portrait/landscape matters here: the stored set is the ROTATION_0 /
+        // ROTATION_90 one and the daemon mirrors it for 180 / 270.
         private int[] viewToNative(int vmx, int vmy) {
-            switch (rot) {
-                case Surface.ROTATION_90:  return new int[]{ vmy, 1000 - vmx };
-                case Surface.ROTATION_180: return new int[]{ 1000 - vmx, 1000 - vmy };
-                case Surface.ROTATION_270: return new int[]{ 1000 - vmy, vmx };
-                default:                   return new int[]{ vmx, vmy };
-            }
+            return land ? new int[]{ 1000 - vmy, vmx } : new int[]{ vmx, vmy };
         }
         private int[] nativeToView(int nmx, int nmy) {
-            if (nmx < 0 || nmy < 0) return new int[]{ -1, -1 };
-            switch (rot) {
-                case Surface.ROTATION_90:  return new int[]{ 1000 - nmy, nmx };
-                case Surface.ROTATION_180: return new int[]{ 1000 - nmx, 1000 - nmy };
-                case Surface.ROTATION_270: return new int[]{ nmy, 1000 - nmx };
-                default:                   return new int[]{ nmx, nmy };
-            }
+            return land ? new int[]{ nmy, 1000 - nmx } : new int[]{ nmx, nmy };
         }
 
-        private float px(int m) { return m / 1000f * getWidth(); }
-        private float py(int m) { return m / 1000f * getHeight(); }
+        // Per-mille are of the whole display, not of this view: system bars or a cutout
+        // may inset the view.
+        private final int[] loc = new int[2];
+        private final android.graphics.Rect scr = new android.graphics.Rect();
+        private void measureScreen() {
+            getLocationOnScreen(loc);
+            scr.set(TriggerMapperActivity.this.getWindowManager()
+                    .getMaximumWindowMetrics().getBounds());
+        }
+        private float px(int m) { return m / 1000f * scr.width() - loc[0]; }
+        private float py(int m) { return m / 1000f * scr.height() - loc[1]; }
 
         @Override protected void onDraw(Canvas cv) {
+            measureScreen();
             float lx = px(lxM), ly = py(lyM), rx = px(rxM), ry = py(ryM);
             cv.drawCircle(lx, ly, r, lPaint);
             cv.drawCircle(rx, ry, r, rPaint);
@@ -152,6 +224,7 @@ public class TriggerMapperActivity extends Activity {
         }
 
         @Override public boolean onTouchEvent(MotionEvent e) {
+            measureScreen();
             float x = e.getX(), y = e.getY();
             switch (e.getActionMasked()) {
                 case MotionEvent.ACTION_DOWN:
@@ -160,9 +233,9 @@ public class TriggerMapperActivity extends Activity {
                     dragging = (dl <= dr && dl < r * 2.5f) ? 1 : (dr < r * 2.5f ? 2 : 0);
                     return true;
                 case MotionEvent.ACTION_MOVE:
-                    if (dragging == 0 || getWidth() == 0) return true;
-                    int mx = clamp((int) (x / getWidth() * 1000));
-                    int my = clamp((int) (y / getHeight() * 1000));
+                    if (dragging == 0 || scr.isEmpty()) return true;
+                    int mx = clamp((int) ((x + loc[0]) / scr.width() * 1000));
+                    int my = clamp((int) ((y + loc[1]) / scr.height() * 1000));
                     if (dragging == 1) { lxM = mx; lyM = my; } else if (dragging == 2) { rxM = mx; ryM = my; }
                     invalidate();
                     return true;
@@ -177,13 +250,10 @@ public class TriggerMapperActivity extends Activity {
         private int clamp(int v) { return v < 0 ? 0 : (v > 1000 ? 1000 : v); }
 
         void save() {
-            String sfx = land ? "_land" : "";
             int[] l = viewToNative(lxM, lyM);
             int[] rr = viewToNative(rxM, ryM);
-            Prop.set("persist.sys.rm.trig_l_x" + sfx, Integer.toString(l[0]));
-            Prop.set("persist.sys.rm.trig_l_y" + sfx, Integer.toString(l[1]));
-            Prop.set("persist.sys.rm.trig_r_x" + sfx, Integer.toString(rr[0]));
-            Prop.set("persist.sys.rm.trig_r_y" + sfx, Integer.toString(rr[1]));
+            TriggerProfiles.save(TriggerMapperActivity.this, pkg, land,
+                    new int[]{l[0], l[1], rr[0], rr[1]});
         }
     }
 }

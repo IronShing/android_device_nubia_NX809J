@@ -5,7 +5,7 @@
 
 on boot
     # Shoulder triggers (Awinic SAR capacitive sensors)
-    # sar0 = RIGHT trigger (KEY_F7 -> BUTTON_R1), sar1 = LEFT (KEY_F8 -> BUTTON_L1).
+    # sar0 = LEFT trigger (KEY_F7 -> BUTTON_L1), sar1 = RIGHT (KEY_F8 -> BUTTON_R1).
     # On/off lives in hwlevels/redmagic_hw_arm.rc (persist.sys.rm.trigger_*);
     # mode_operation 1 here was a no-op (low-power scan still reports, and
     # the driver re-arms after its firmware load anyway).
@@ -70,6 +70,15 @@ on boot
     # health HAL's system_ext .rc (init domain). See vendor.lineage.health-service.default.rc.
     chown system system /sys/class/qcom-battery/battery_charging_enabled
     chmod 0664 /sys/class/qcom-battery/battery_charging_enabled
+
+    # Reverse wireless charging — the LineageOS PowerShare HAL (runs as user system)
+    # writes /sys/class/qcom-battery/wireless_boost_en (1=on,0=off) for the "Battery
+    # share" QS tile. Both the SELinux relabel (to sysfs_wls_boost) AND the chown/chmod
+    # (system:system 0664) are done from the HAL's own system_ext .rc in a single
+    # init-domain `on boot` block — NOT here. vendor_init cannot setattr the node once
+    # it carries the plat type, and the cross-domain ordering vs. that relabel is a race
+    # that this node lost (stayed root:root → HAL write EACCES → tile dead). See
+    # vendor.lineage.powershare-service.default.rc + sysfs_wls_boost.te.
 
     # Charging Control LIMIT mode (charge-threshold slider). The battery driver's
     # start/stop threshold nodes are root-owned (-rw-r--r--); the lineage health HAL
