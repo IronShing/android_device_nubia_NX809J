@@ -114,12 +114,42 @@ int readMaxTempC() {
     return maxm / 1000;
 }
 
+// Median of the last few polls. A single core jumps from 33 to 70+ C for a few milliseconds on
+// any small burst of work, and a poll that lands on it used to start the fan at level 5 on a cold,
+// idle phone, then stop it 2 s later, all night long. Real heat lasts: more than half the window
+// has to be hot, so the fan reacts within about 8 s and ignores the spikes.
+constexpr size_t kTempWindow = 7;   // polls, 2 s apart
+
+int steadyTempC(int now) {
+    static int ring[kTempWindow];
+    static size_t next = 0, filled = 0;
+    ring[next] = now;
+    next = (next + 1) % kTempWindow;
+    if (filled < kTempWindow) filled++;
+    int v[kTempWindow];
+    std::copy(ring, ring + filled, v);
+    std::sort(v, v + filled);
+    return v[(filled - 1) / 2];
+}
+
+// Lowest temperature (C) for each fan level; index = level.
+constexpr int kLevelMinC[] = {0, 40, 46, 54, 62, 70};
+constexpr int kDownMarginC = 3;
+
+int curveLevel(int c) {
+    for (int l = 5; l > 0; --l) {
+        if (c >= kLevelMinC[l]) return l;
+    }
+    return 0;
+}
+
 }  // namespace
 
 int main() {
     LOG(INFO) << "hwcontrol: started (auto-fan)";
     if (GetProperty(kQuietProp, "").empty()) SetProperty(kQuietProp, "0");
     int lastLvl = -1;
+    int lastCurve = 0;         // curve level before floors, for the down-step hysteresis
     int lastRgb = -1;          // -1 = unknown, so the first pass always publishes
     for (;;) {
         // Charge cooling asks for the curve with chargecool.active=2 ("Fan speed while charging =
@@ -133,14 +163,16 @@ int main() {
             GetBoolProperty("persist.sys.rm.gamecool", true) &&
             GetProperty("persist.sys.rm.gamecool.fan", "auto") == "auto";
         if (chargeAuto || gameAuto || GetBoolProperty("persist.sys.rm.fan_auto", true)) {
-            int c = readMaxTempC();
-            int lvl;                       // hysteresis-friendly thresholds
-            if      (c >= 70) lvl = 5;
-            else if (c >= 62) lvl = 4;
-            else if (c >= 54) lvl = 3;
-            else if (c >= 46) lvl = 2;
-            else if (c >= 40) lvl = 1;
-            else              lvl = 0;
+            int c = steadyTempC(readMaxTempC());
+            int lvl = curveLevel(c);
+            // Hysteresis: step UP as soon as the curve asks, step DOWN only once the reading is
+            // kDownMarginC below the threshold that put us on the current level. Without it a
+            // zone sitting on a threshold (XDA#355: 54 C) toggled 2<->3 on every 2 s poll.
+            // lastCurve, not lastLvl: the charge/game floor below must not hold the curve up.
+            if (lastCurve > 0 && lvl < lastCurve && c > kLevelMinC[lastCurve] - kDownMarginC) {
+                lvl = lastCurve;
+            }
+            lastCurve = lvl;
 
             // Floor while charging/gaming asks for Auto.
             //
@@ -176,6 +208,7 @@ int main() {
             }
         } else {
             lastLvl = -1;   // auto off: forget, so re-enabling re-applies
+            lastCurve = 0;
             // Hand the ring back to the user's Lighting setting when auto mode is turned off
             // mid-spin, otherwise it would stay stuck on our value.
             if (lastRgb != 0) {
