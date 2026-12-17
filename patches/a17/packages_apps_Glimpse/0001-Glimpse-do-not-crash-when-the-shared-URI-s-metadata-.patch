@@ -1,8 +1,8 @@
-From e06500958ef149f4d79307066f139c6bafe0a948 Mon Sep 17 00:00:00 2001
+From dc772c8c3628cd42f0f07a51b88d02a1527ddf9c Mon Sep 17 00:00:00 2001
 From: John <john@primaryautotrd.com>
 Date: Thu, 1 Oct 2026 23:19:00 +0300
-Subject: [PATCH] Glimpse: do not crash when the shared URI's metadata cannot
- be queried
+Subject: [PATCH 1/2] Glimpse: do not crash when the shared URI's metadata
+ cannot be queried
 
 A SecurityException (no read grant / grant revoked) or a provider-side failure in
 the DISPLAY_NAME/SIZE query killed the viewer; losing the metadata is fine.
@@ -67,5 +67,5 @@ index b529e14..795e0da 100644
  
          if (sizeBytes <= 0L) {
 -- 
-2.55.0
+2.56.1
 

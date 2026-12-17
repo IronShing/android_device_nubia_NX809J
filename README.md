@@ -12,7 +12,7 @@ mkdir -p .repo/local_manifests
 curl -Lo .repo/local_manifests/nx809j.xml \
   https://raw.githubusercontent.com/IronShing/android_device_nubia_NX809J/nx809j-evo12/manifest/nx809j.xml
 repo sync -j8
-bash device/nubia/NX809J/patches/a17/apply-a17-patches.sh    # 7 one-commit fixes in un-forked repos
+bash device/nubia/NX809J/patches/a17/apply-a17-patches.sh    # 8 small fixes in un-forked repos
 source build/envsetup.sh
 lunch evolution_NX809J-cp2a-userdebug      # cp2a — bp4a fails soong (non-deterministic module_sdk errors)
 export LINEAGE_BUILD=NX809J                # AFTER lunch (lunch clears it)
@@ -22,8 +22,8 @@ m -j6 systemimage systemextimage productimage odmimage   # or a full `m`; -j6 �
 - `manifest/nx809j.xml` pins **every** repo that carries NX809J changes as an IronShing fork
   (display core/hal/intf, frameworks/base, av, native, opt/telephony, Settings, GameSpace,
   lineage-sdk, vendor/extras, vendor/lineage, hardware/lineage/interfaces, CarrierConfig,
-  Launcher3, Dialer, LatinIME). Branch `nx809j-evo12-cnb` = rebased on Evolution-X's `cnb`;
-  `nx809j-evo12` = on a LineageOS/AOSP project EvoX inherits unchanged. The old
+  Launcher3, Dialer, LatinIME). Branch `nx809j-evo125` = rebased on EvolutionX 12.5;
+  the `nx809j-evo123*` / `nx809j-evo12*` branches are older bases. The old
   `patches/{frameworks_base,vendor_lineage,display_sm8850,...}` + `apply-patches.sh` are the
   **A16/LOS 23.2** set and are not used here — only `patches/a17/`.
 - Display: the sm8850 display source (petalFTW's lineage-24.0 snapshot + the NX809J commits) is

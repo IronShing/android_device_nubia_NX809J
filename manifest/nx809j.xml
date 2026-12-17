@@ -10,7 +10,7 @@
     curl -Lo .repo/local_manifests/nx809j.xml \
       https://raw.githubusercontent.com/IronShing/android_device_nubia_NX809J/nx809j-evo12/manifest/nx809j.xml
     repo sync -j8
-    bash device/nubia/NX809J/patches/a17/apply-a17-patches.sh   # 7 small fixes in un-forked repos
+    bash device/nubia/NX809J/patches/a17/apply-a17-patches.sh   # 8 small fixes in un-forked repos
     source build/envsetup.sh
     lunch evolution_NX809J-cp2a-userdebug      # cp2a; bp4a fails soong (non-deterministic module_sdk errors)
     export LINEAGE_BUILD=NX809J                # AFTER lunch — lunch clears it
@@ -18,11 +18,9 @@
 
   Every repo with NX809J changes is a fork pinned here, so no patch step is needed for
   them. Only build/make, device/qcom/sepolicy{,_vndr/sm8750}, hardware/qcom-caf/common,
-  Glimpse, SecureElement and modules/Nfc are left as patches (one commit each).
-  nx809j-evo123-1009 = the same work rebased on EvoX cnb of 2026-10-09 (LOS apps on lineage-24.0);
-  the plain nx809j-evo123 branches of those repos are the older 10-07 base, kept as they were.
-  Branch convention: nx809j-evo12-cnb = rebased on Evolution-X's current cnb branch;
-  nx809j-evo12 = on the LineageOS/AOSP project EvoX inherits unchanged.
+  Glimpse, FaceUnlock, SecureElement and modules/Nfc are left as patches.
+  Branch nx809j-evo125 = everything rebased on EvoX 12.5 (cnb of 2026-12-05); the
+  nx809j-evo123* and nx809j-evo12* branches of those repos are older bases, kept as they were.
 -->
 <manifest>
   <!-- ===== Device ===== -->
@@ -58,64 +56,64 @@
                   path="hardware/qcom-caf/sm8750/display/intf" />
   <project name="IronShing/hardware_qcom-caf_sm8850_display_intf"
            path="hardware/qcom-caf/sm8750/display/intf"
-           remote="github" revision="nx809j-evo123" groups="qcom" />
+           remote="github" revision="nx809j-evo125" groups="qcom" />
 
   <!-- ===== Evolution X forks (rebased on cnb) ===== -->
   <remove-project name="frameworks_base" path="frameworks/base" />
   <project name="IronShing/frameworks_base"
-           path="frameworks/base" remote="github" revision="nx809j-evo123-1009" groups="pdk-cw-fs,pdk-fs,sysui-studio" />
+           path="frameworks/base" remote="github" revision="nx809j-evo125" groups="pdk-cw-fs,pdk-fs,sysui-studio" />
 
   <remove-project name="frameworks_av" path="frameworks/av" />
   <project name="IronShing/frameworks_av"
-           path="frameworks/av" remote="github" revision="nx809j-evo123" groups="pdk,sysui-studio" />
+           path="frameworks/av" remote="github" revision="nx809j-evo125" groups="pdk,sysui-studio" />
 
   <!-- GPP surface extension (libgui), BufferReleaseChannel hang fix -->
   <remove-project name="frameworks_native" path="frameworks/native" />
   <project name="IronShing/frameworks_native"
-           path="frameworks/native" remote="github" revision="nx809j-evo123" groups="pdk" />
+           path="frameworks/native" remote="github" revision="nx809j-evo125" groups="pdk" />
 
   <remove-project name="frameworks_opt_telephony" path="frameworks/opt/telephony" />
   <project name="IronShing/frameworks_opt_telephony"
-           path="frameworks/opt/telephony" remote="github" revision="nx809j-evo123" groups="pdk,sysui-studio" />
+           path="frameworks/opt/telephony" remote="github" revision="nx809j-evo125" groups="pdk,sysui-studio" />
 
   <remove-project name="packages_apps_Settings" path="packages/apps/Settings" />
   <project name="IronShing/packages_apps_Settings"
-           path="packages/apps/Settings" remote="github" revision="nx809j-evo123-1009" groups="pdk-fs,pdk-cw-tvc,sysui-studio" />
+           path="packages/apps/Settings" remote="github" revision="nx809j-evo125" groups="pdk-fs,pdk-cw-tvc,sysui-studio" />
 
   <remove-project name="packages_apps_GameSpace" path="packages/apps/GameSpace" />
   <project name="IronShing/packages_apps_GameSpace"
-           path="packages/apps/GameSpace" remote="github" revision="nx809j-evo123" />
+           path="packages/apps/GameSpace" remote="github" revision="nx809j-evo125" />
 
   <remove-project name="lineage-sdk" path="lineage-sdk" />
   <project name="IronShing/lineage-sdk"
-           path="lineage-sdk" remote="github" revision="nx809j-evo123-1009" />
+           path="lineage-sdk" remote="github" revision="nx809j-evo125" />
 
   <remove-project name="vendor_extras" path="vendor/extras" />
   <project name="IronShing/vendor_extras"
-           path="vendor/extras" remote="github" revision="nx809j-evo123" />
+           path="vendor/extras" remote="github" revision="nx809j-evo125" />
 
   <remove-project name="vendor_evolution" path="vendor/lineage" />
   <project name="IronShing/android_vendor_lineage"
-           path="vendor/lineage" remote="github" revision="nx809j-evo123-1009" />
+           path="vendor/lineage" remote="github" revision="nx809j-evo125" />
 
   <!-- ===== LineageOS / AOSP forks ===== -->
   <remove-project name="LineageOS/android_hardware_lineage_interfaces" path="hardware/lineage/interfaces" />
   <project name="IronShing/android_hardware_lineage_interfaces"
-           path="hardware/lineage/interfaces" remote="github" revision="nx809j-evo123" />
+           path="hardware/lineage/interfaces" remote="github" revision="nx809j-evo125" />
 
   <remove-project name="platform/packages/apps/CarrierConfig" path="packages/apps/CarrierConfig" />
   <project name="IronShing/android_packages_apps_CarrierConfig"
-           path="packages/apps/CarrierConfig" remote="github" revision="nx809j-evo123" groups="pdk-cw-fs,pdk-fs" />
+           path="packages/apps/CarrierConfig" remote="github" revision="nx809j-evo125" groups="pdk-cw-fs,pdk-fs" />
 
   <remove-project name="LineageOS/android_packages_apps_Launcher3" path="packages/apps/Launcher3" />
   <project name="IronShing/android_packages_apps_Launcher3"
-           path="packages/apps/Launcher3" remote="github" revision="nx809j-evo123-1009" groups="pdk-fs,sysui-studio,pdk-cw-tvc" />
+           path="packages/apps/Launcher3" remote="github" revision="nx809j-evo125" groups="pdk-fs,sysui-studio,pdk-cw-tvc" />
 
   <remove-project name="LineageOS/android_packages_apps_Dialer" path="packages/apps/Dialer" />
   <project name="IronShing/android_packages_apps_Dialer"
-           path="packages/apps/Dialer" remote="github" revision="nx809j-evo123-1009" groups="pdk-fs" />
+           path="packages/apps/Dialer" remote="github" revision="nx809j-evo125" groups="pdk-fs" />
 
   <remove-project name="LineageOS/android_packages_inputmethods_LatinIME" path="packages/inputmethods/LatinIME" />
   <project name="IronShing/android_packages_inputmethods_LatinIME"
-           path="packages/inputmethods/LatinIME" remote="github" revision="nx809j-evo123-1009" groups="pdk-fs" />
+           path="packages/inputmethods/LatinIME" remote="github" revision="nx809j-evo125" groups="pdk-fs" />
 </manifest>

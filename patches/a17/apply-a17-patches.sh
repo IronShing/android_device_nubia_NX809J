@@ -1,5 +1,5 @@
 #!/bin/bash
-# EvolutionX 12.3 (cnb / Android 17) tree: re-apply the few NX809J fixes that live in
+# EvolutionX 12.5 (cnb / Android 17) tree: re-apply the few NX809J fixes that live in
 # shared repos we did NOT fork (everything else is a fork pinned by manifest/nx809j.xml).
 # Run after every `repo sync`. Idempotent: already-applied patches are skipped.
 set -u
@@ -29,6 +29,7 @@ apply device/qcom/sepolicy              device_qcom_sepolicy              # gpps
 apply device/qcom/sepolicy_vndr/sm8750  device_qcom_sepolicy_vndr_sm8750  # canoe genfs_contexts slash
 apply hardware/qcom-caf/common          hardware_qcom-caf_common          # canoe in UM_6_6_FAMILY
 apply packages/apps/Glimpse             packages_apps_Glimpse             # shared-URI metadata crash
+apply packages/apps/FaceUnlock          packages_apps_FaceUnlock          # camera2 capture (under-display camera)
 apply packages/apps/SecureElement       packages_apps_SecureElement       # absent eSE terminal never blocks main thread
 apply packages/modules/Nfc              packages_modules_Nfc              # Type-F on the eSE F route (FeliCa)
 echo "done."

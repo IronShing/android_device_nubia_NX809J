@@ -1,0 +1,1325 @@
+From 55cdef4c67b1774ac14d852525ea3517a5eda885 Mon Sep 17 00:00:00 2001
+From: John <john@primaryautotrd.com>
+Date: Thu, 17 Dec 2026 15:32:18 +0300
+Subject: [PATCH] FaceUnlock: capture through camera2 (under-display camera is
+ camera2-only)
+
+Co-Authored-By: Claude Fable 5.2 <noreply@anthropic.com>
+Claude-Session: https://claude.ai/code/session_0174t6yVzmcjQrrSXmS7reZD
+---
+ src/co/aospa/sense/SenseService.kt            |   6 +-
+ .../aospa/sense/activities/EnrollActivity.kt  |   4 +-
+ .../aospa/sense/camera/CameraHandlerThread.kt |  62 ++++++++-
+ src/co/aospa/sense/camera/CameraService.kt    |  18 ++-
+ src/co/aospa/sense/camera/CameraUtil.kt       |  42 +++----
+ src/co/aospa/sense/camera/PreviewSize.kt      |  12 ++
+ src/co/aospa/sense/camera/YuvUtil.kt          |  71 +++++++++++
+ .../callables/AddCallbackBufferCallable.kt    |  11 +-
+ .../sense/camera/callables/CameraCallable.kt  |   5 -
+ .../camera/callables/CloseCameraCallable.kt   |  34 +++--
+ .../camera/callables/OpenCameraCallable.kt    | 101 +++++++++------
+ .../camera/callables/ReadParamsCallable.kt    |  32 +++--
+ .../SetDisplayOrientationCallback.kt          |  12 +-
+ .../callables/SetFaceDetectionCallback.kt     |  21 ++--
+ .../callables/SetPreviewCallbackCallable.kt   |  27 ++--
+ .../camera/callables/StartPreviewCallable.kt  | 118 ++++++++++++++----
+ .../camera/callables/StopPreviewCallable.kt   |  17 ++-
+ .../camera/callables/WriteParamsCallable.kt   |  43 ++++++-
+ .../camera/listeners/FaceDetectionCallback.kt |   9 ++
+ .../FaceAuthenticationController.kt           |  23 ++--
+ .../sense/controller/FaceEnrollController.kt  |  64 +++++-----
+ 21 files changed, 513 insertions(+), 219 deletions(-)
+ create mode 100644 src/co/aospa/sense/camera/PreviewSize.kt
+ create mode 100644 src/co/aospa/sense/camera/YuvUtil.kt
+ create mode 100644 src/co/aospa/sense/camera/listeners/FaceDetectionCallback.kt
+
+diff --git a/src/co/aospa/sense/SenseService.kt b/src/co/aospa/sense/SenseService.kt
+index 778bb1c..e8277d3 100644
+--- a/src/co/aospa/sense/SenseService.kt
++++ b/src/co/aospa/sense/SenseService.kt
+@@ -8,7 +8,7 @@ import android.content.BroadcastReceiver
+ import android.content.Context
+ import android.content.Intent
+ import android.content.IntentFilter
+-import android.hardware.Camera
++import co.aospa.sense.camera.PreviewSize
+ import android.hardware.biometrics.BiometricFaceConstants
+ import android.hardware.camera2.CameraManager
+ import android.os.*
+@@ -143,7 +143,7 @@ class SenseService : Service() {
+                 return result
+             }
+ 
+-            override fun setDetectArea(size: Camera.Size?) {
++            override fun setDetectArea(size: PreviewSize?) {
+                 mVendorImpl!!.setDetectArea(0, 0, size!!.height, size.width)
+             }
+ 
+@@ -233,7 +233,7 @@ class SenseService : Service() {
+             }
+         }
+ 
+-        override fun setDetectArea(size: Camera.Size?) {
++        override fun setDetectArea(size: PreviewSize?) {
+             mVendorImpl!!.setDetectArea(0, 0, size!!.height, size.width)
+         }
+ 
+diff --git a/src/co/aospa/sense/activities/EnrollActivity.kt b/src/co/aospa/sense/activities/EnrollActivity.kt
+index 265f3f3..9fcb90c 100644
+--- a/src/co/aospa/sense/activities/EnrollActivity.kt
++++ b/src/co/aospa/sense/activities/EnrollActivity.kt
+@@ -4,7 +4,7 @@ import android.Manifest
+ import android.content.ComponentName
+ import android.content.Intent
+ import android.content.res.Resources
+-import android.hardware.Camera
++import co.aospa.sense.camera.PreviewSize
+ import android.hardware.face.FaceManager
+ import android.media.AudioAttributes
+ import android.os.*
+@@ -45,7 +45,7 @@ open class EnrollActivity : FaceBaseActivity() {
+             return -1
+         }
+ 
+-        override fun setDetectArea(size: Camera.Size?) {}
++        override fun setDetectArea(size: PreviewSize?) {}
+         override fun handleSaveFeatureResult(result: Int) {
+             runOnUiThread {
+                 var errorString = 0
+diff --git a/src/co/aospa/sense/camera/CameraHandlerThread.kt b/src/co/aospa/sense/camera/CameraHandlerThread.kt
+index 4bb8b02..20ef585 100644
+--- a/src/co/aospa/sense/camera/CameraHandlerThread.kt
++++ b/src/co/aospa/sense/camera/CameraHandlerThread.kt
+@@ -1,23 +1,77 @@
+ package co.aospa.sense.camera
+ 
+-import android.hardware.Camera
++import android.hardware.camera2.CameraCaptureSession
++import android.hardware.camera2.CameraDevice
++import android.hardware.camera2.CameraManager
++import android.media.ImageReader
++import android.os.Handler
+ import android.os.HandlerThread
+ import android.os.Process
++import android.view.Surface
++import co.aospa.sense.camera.listeners.CameraEventListener
++import co.aospa.sense.camera.listeners.FaceDetectionCallback
+ 
+ class CameraHandlerThread : HandlerThread(TAG, Process.THREAD_PRIORITY_FOREGROUND) {
+ 
+     val cameraData = CameraData()
+ 
++    /**
++     * Shared camera2 state, replacing the former Camera1 (Camera / Camera.Parameters) holder.
++     * All callables run on this HandlerThread and reach it via cameraData; the camera2 device
++     * and session callbacks are delivered on the separate [cbHandler] so a callable can block
++     * on a latch while an async open/configure completes.
++     */
+     class CameraData constructor() {
+         @JvmField
+-        var mCamera: Camera? = null
++        var mManager: CameraManager? = null
++        @JvmField
++        var mCamera: CameraDevice? = null
+         @JvmField
+         var mCameraId: Int = -1
+         @JvmField
+-        var mParameters: Camera.Parameters? = null
++        var mSession: CameraCaptureSession? = null
++        @JvmField
++        var mImageReader: ImageReader? = null
++        @JvmField
++        var mPreviewSurface: Surface? = null
++
++        /** Width/height of the YUV_420_888 ImageReader stream (sensor-orientation frames). */
++        @JvmField
++        var mWidth: Int = 0
++        @JvmField
++        var mHeight: Int = 0
++
++        /** Landscape (w>h) YUV sizes the device supports, filled by ReadParamsCallable. */
++        @JvmField
++        var mSupportedSizes: List<PreviewSize>? = null
++
++        /** Per-frame NV21 consumer registered by SetPreviewCallbackCallable. */
++        @JvmField
++        var mPreviewCallback: CameraEventListener? = null
++
++        /** Optional face-presence hint consumer (enroll UX), from STATISTICS_FACES. */
++        @JvmField
++        var mFaceListener: FaceDetectionCallback? = null
++
++        /** Display orientation hint (unused for the callback frames, which stay in sensor space). */
++        @JvmField
++        var mOrientation: Int = 0
++
++        private var mCbThread: HandlerThread? = null
++        private var mCbHandler: Handler? = null
++
++        @Synchronized
++        fun cbHandler(): Handler {
++            if (mCbThread == null) {
++                mCbThread = HandlerThread("sense-cam2-cb", Process.THREAD_PRIORITY_FOREGROUND)
++                mCbThread!!.start()
++                mCbHandler = Handler(mCbThread!!.looper)
++            }
++            return mCbHandler!!
++        }
+     }
+ 
+     companion object {
+         val TAG: String = CameraHandlerThread::class.java.simpleName
+     }
+-}
+\ No newline at end of file
++}
+diff --git a/src/co/aospa/sense/camera/CameraService.kt b/src/co/aospa/sense/camera/CameraService.kt
+index 360904b..2756e81 100644
+--- a/src/co/aospa/sense/camera/CameraService.kt
++++ b/src/co/aospa/sense/camera/CameraService.kt
+@@ -1,13 +1,14 @@
+ package co.aospa.sense.camera
+ 
++import android.content.Context
+ import android.graphics.SurfaceTexture
+-import android.hardware.Camera
+ import android.os.Handler
+ import android.os.Message
+ import android.view.SurfaceHolder
+ import co.aospa.sense.camera.callables.CameraCallable
+ import co.aospa.sense.camera.listeners.CameraEventListener
+ import co.aospa.sense.camera.listeners.CameraListener
++import co.aospa.sense.camera.listeners.FaceDetectionCallback
+ import co.aospa.sense.camera.callables.OpenCameraCallable
+ import co.aospa.sense.camera.callables.CloseCameraCallable
+ import co.aospa.sense.camera.callables.ReadParamsCallable
+@@ -32,9 +33,14 @@ class CameraService private constructor() {
+ 
+     companion object {
+         private const val DEFAULT_MSG_TYPE = 1
+-        fun openCamera(id: Int, errorListener: CameraEventListener?, listener: CameraListener?) {
++        fun openCamera(
++            context: Context,
++            id: Int,
++            errorListener: CameraEventListener?,
++            listener: CameraListener?
++        ) {
+             val instance: CameraService = LazyLoader.field
+-            instance.addCallable(OpenCameraCallable(id, errorListener, listener))
++            instance.addCallable(OpenCameraCallable(context.applicationContext, id, errorListener, listener))
+         }
+ 
+         fun closeCamera(listener: CameraListener?) {
+@@ -48,9 +54,9 @@ class CameraService private constructor() {
+             instance.addCallable(ReadParamsCallable(eventListener, listener))
+         }
+ 
+-        fun writeParameters(listener: CameraListener?) {
++        fun writeParameters(width: Int, height: Int, listener: CameraListener?) {
+             val instance: CameraService = LazyLoader.field
+-            instance.addCallable(WriteParamsCallable(listener))
++            instance.addCallable(WriteParamsCallable(width, height, listener))
+         }
+ 
+         fun startPreview(surfaceTexture: SurfaceTexture?, listener: CameraListener?) {
+@@ -89,7 +95,7 @@ class CameraService private constructor() {
+         }
+ 
+         fun setFaceDetectionCallback(
+-            faceDetectionListener: Camera.FaceDetectionListener?,
++            faceDetectionListener: FaceDetectionCallback?,
+             listener: CameraListener?
+         ) {
+             val instance: CameraService = LazyLoader.field
+diff --git a/src/co/aospa/sense/camera/CameraUtil.kt b/src/co/aospa/sense/camera/CameraUtil.kt
+index ec8b742..b15c467 100644
+--- a/src/co/aospa/sense/camera/CameraUtil.kt
++++ b/src/co/aospa/sense/camera/CameraUtil.kt
+@@ -1,31 +1,24 @@
+ package co.aospa.sense.camera
+ 
+ import android.content.Context
+-import android.hardware.Camera
+ import android.hardware.camera2.CameraAccessException
+ import android.hardware.camera2.CameraCharacteristics
+ import android.hardware.camera2.CameraManager
+ import android.os.SystemProperties
+-import java.util.ArrayList
+-import java.util.Comparator
+ import kotlin.math.abs
+ 
+ object CameraUtil {
+ 
+-    fun getBestPreviewSize(parameters: Camera.Parameters?, width: Int, height: Int): Camera.Size {
+-        val supportedPreviewSizes = parameters!!.supportedPreviewSizes
+-        val previewSizes = ArrayList<Camera.Size>()
+-        for (size in supportedPreviewSizes) {
+-            if (size.width > size.height) {
+-                previewSizes.add(size)
+-            }
+-        }
+-        previewSizes.sortWith(Comparator.comparingInt { size: Camera.Size ->
+-            abs(
+-                size.width * size.height - width * height
+-            )
+-        })
+-        return previewSizes[0]
++    /**
++     * Picks the landscape preview size closest in area to the requested target, from the
++     * YUV_420_888 sizes enumerated by ReadParamsCallable (camera2 port — replaces the former
++     * Camera.Parameters.supportedPreviewSizes).
++     */
++    fun getBestPreviewSize(sizes: List<PreviewSize>?, width: Int, height: Int): PreviewSize {
++        val target = width.toLong() * height.toLong()
++        val landscape = sizes.orEmpty().filter { it.width > it.height }
++        require(landscape.isNotEmpty()) { "No landscape preview sizes available" }
++        return landscape.minByOrNull { abs(it.width.toLong() * it.height.toLong() - target) }!!
+     }
+ 
+     fun getCameraId(context: Context?): Int {
+@@ -34,24 +27,27 @@ object CameraUtil {
+             return cameraIdProp.toInt()
+         }
+ 
++        // NX809J: the front UDC camera is camera2-only (dumpsys media.camera reports
++        // "Number of public camera devices visible to API1: 1", and that one is the BACK
++        // camera), so the legacy android.hardware.Camera API cannot reach it. The whole Sense
++        // camera layer is ported to camera2; this returns the camera2 front-facing ID.
+         try {
+-            val cameraManager = context?.getSystemService(CameraManager::class.java)
+-            if (cameraManager == null) {
+-                return -1
+-            }
++            val cameraManager = context?.getSystemService(CameraManager::class.java) ?: return -1
+             val cameraIdList = cameraManager.cameraIdList
+             if (cameraIdList.isNullOrEmpty()) {
+                 return -1
+             }
+             for (cameraId in cameraIdList) {
+                 val characteristics = cameraManager.getCameraCharacteristics(cameraId)
+-                val orientation = characteristics.get(CameraCharacteristics.LENS_FACING) ?: continue
+-                if (orientation == CameraCharacteristics.LENS_FACING_FRONT) {
++                val facing = characteristics.get(CameraCharacteristics.LENS_FACING) ?: continue
++                if (facing == CameraCharacteristics.LENS_FACING_FRONT) {
+                     return cameraId.toInt()
+                 }
+             }
+         } catch (e: CameraAccessException) {
+             e.printStackTrace()
++        } catch (e: NumberFormatException) {
++            e.printStackTrace()
+         }
+ 
+         return -1
+diff --git a/src/co/aospa/sense/camera/PreviewSize.kt b/src/co/aospa/sense/camera/PreviewSize.kt
+new file mode 100644
+index 0000000..4a2a327
+--- /dev/null
++++ b/src/co/aospa/sense/camera/PreviewSize.kt
+@@ -0,0 +1,12 @@
++package co.aospa.sense.camera
++
++/**
++ * Plain width/height holder that replaces android.hardware.Camera.Size.
++ *
++ * NX809J: the front UDC camera is camera2-only (API1 "Number of public camera devices
++ * visible to API1: 1", and that one is the back camera), so the Sense camera layer was
++ * ported from the legacy android.hardware.Camera API to camera2. Camera.Size cannot be
++ * instantiated without a Camera1 instance, so this type carries preview dimensions across
++ * the camera package, the controllers and ServiceCallback instead.
++ */
++data class PreviewSize(@JvmField val width: Int, @JvmField val height: Int)
+diff --git a/src/co/aospa/sense/camera/YuvUtil.kt b/src/co/aospa/sense/camera/YuvUtil.kt
+new file mode 100644
+index 0000000..a5d9687
+--- /dev/null
++++ b/src/co/aospa/sense/camera/YuvUtil.kt
+@@ -0,0 +1,71 @@
++package co.aospa.sense.camera
++
++import android.media.Image
++
++/**
++ * Converts a camera2 YUV_420_888 [Image] to a packed NV21 byte[] (Y plane followed by
++ * interleaved V,U), the format the legacy Camera1 PreviewCallback delivered and that the
++ * native Sense detector consumes. Handles arbitrary row/pixel strides.
++ */
++object YuvUtil {
++
++    fun toNv21(image: Image, width: Int, height: Int): ByteArray {
++        val out = ByteArray(width * height * 3 / 2)
++        val planes = image.planes
++
++        // Y plane -> first width*height bytes.
++        val yBuffer = planes[0].buffer
++        val yRowStride = planes[0].rowStride
++        val yPixelStride = planes[0].pixelStride
++        var pos = 0
++        if (yPixelStride == 1 && yRowStride == width) {
++            val len = width * height
++            yBuffer.get(out, 0, minOf(len, yBuffer.remaining()))
++            pos = len
++        } else {
++            val row = ByteArray(yRowStride)
++            for (r in 0 until height) {
++                val remaining = yBuffer.remaining()
++                if (remaining <= 0) break
++                val toRead = minOf(yRowStride, remaining)
++                yBuffer.get(row, 0, toRead)
++                var c = 0
++                var i = 0
++                while (c < width && i < toRead) {
++                    out[pos++] = row[i]
++                    c++
++                    i += yPixelStride
++                }
++            }
++        }
++
++        // Interleaved VU -> NV21 chroma. U = planes[1], V = planes[2].
++        val uBuffer = planes[1].buffer
++        val vBuffer = planes[2].buffer
++        val uRowStride = planes[1].rowStride
++        val uPixelStride = planes[1].pixelStride
++        val vRowStride = planes[2].rowStride
++        val vPixelStride = planes[2].pixelStride
++
++        val chromaHeight = height / 2
++        val chromaWidth = width / 2
++        val uRow = ByteArray(uRowStride)
++        val vRow = ByteArray(vRowStride)
++        for (r in 0 until chromaHeight) {
++            uBuffer.position(r * uRowStride)
++            vBuffer.position(r * vRowStride)
++            val uToRead = minOf(uRowStride, uBuffer.remaining())
++            val vToRead = minOf(vRowStride, vBuffer.remaining())
++            if (uToRead > 0) uBuffer.get(uRow, 0, uToRead)
++            if (vToRead > 0) vBuffer.get(vRow, 0, vToRead)
++            for (c in 0 until chromaWidth) {
++                val uIdx = c * uPixelStride
++                val vIdx = c * vPixelStride
++                if (pos + 1 >= out.size) break
++                out[pos++] = if (vIdx < vToRead) vRow[vIdx] else 0
++                out[pos++] = if (uIdx < uToRead) uRow[uIdx] else 0
++            }
++        }
++        return out
++    }
++}
+diff --git a/src/co/aospa/sense/camera/callables/AddCallbackBufferCallable.kt b/src/co/aospa/sense/camera/callables/AddCallbackBufferCallable.kt
+index 1df12e5..d90a9f0 100644
+--- a/src/co/aospa/sense/camera/callables/AddCallbackBufferCallable.kt
++++ b/src/co/aospa/sense/camera/callables/AddCallbackBufferCallable.kt
+@@ -1,18 +1,19 @@
+ package co.aospa.sense.camera.callables
+ 
+ import co.aospa.sense.camera.listeners.CameraListener
+-import java.lang.Exception
+ 
++/**
++ * camera2 port: no-op. Camera1 required the app to recycle preview buffers via
++ * addCallbackBuffer(); camera2's ImageReader owns its buffer pool, so there is nothing to do.
++ * Kept so the controllers' existing flow-control calls remain valid.
++ */
+ class AddCallbackBufferCallable(private val mBuffer: ByteArray?, listener: CameraListener?) :
+     CameraCallable(listener) {
+ 
+     override fun call(): CallableReturn {
+-        val camera = cameraData.mCamera
+-            ?: return CallableReturn(Exception("Camera isn't opened"))
+-        camera.addCallbackBuffer(mBuffer)
+         return CallableReturn(null)
+     }
+ 
+     override val tag: String?
+         get() = AddCallbackBufferCallable::class.java.simpleName
+-}
+\ No newline at end of file
++}
+diff --git a/src/co/aospa/sense/camera/callables/CameraCallable.kt b/src/co/aospa/sense/camera/callables/CameraCallable.kt
+index a783073..c9f3f09 100644
+--- a/src/co/aospa/sense/camera/callables/CameraCallable.kt
++++ b/src/co/aospa/sense/camera/callables/CameraCallable.kt
+@@ -1,6 +1,5 @@
+ package co.aospa.sense.camera.callables
+ 
+-import android.hardware.Camera
+ import android.os.Handler
+ import android.os.Looper
+ import android.os.SystemClock
+@@ -22,10 +21,6 @@ abstract class CameraCallable(cameraListener: CameraListener?) {
+     val cameraData: CameraData
+         get() = (Thread.currentThread() as CameraHandlerThread).cameraData
+ 
+-    open fun getCameraParameters(): Camera.Parameters? {
+-        return (Thread.currentThread() as CameraHandlerThread).cameraData.mParameters
+-    }
+-
+     fun run() {
+         if (Util.IS_DEBUG_LOGGING) Log.d(tag, "Begin")
+         mStartTime = SystemClock.elapsedRealtime()
+diff --git a/src/co/aospa/sense/camera/callables/CloseCameraCallable.kt b/src/co/aospa/sense/camera/callables/CloseCameraCallable.kt
+index cadf281..ab4e85f 100644
+--- a/src/co/aospa/sense/camera/callables/CloseCameraCallable.kt
++++ b/src/co/aospa/sense/camera/callables/CloseCameraCallable.kt
+@@ -8,18 +8,34 @@ import java.lang.Exception
+ class CloseCameraCallable(listener: CameraListener?) : CameraCallable(listener) {
+ 
+     override fun call(): CallableReturn {
+-        val cameraData = cameraData
+-        val camera = cameraData.mCamera
+-            ?: return CallableReturn(Exception("Camera isn't opened"))
++        val data = cameraData
+         if (Util.IS_DEBUG_LOGGING) Log.d(tag, "releasing camera")
+-        camera.setErrorCallback(null)
+-        camera.release()
+-        cameraData.mCamera = null
+-        cameraData.mCameraId = -1
+-        cameraData.mParameters = null
++        try {
++            data.mSession?.stopRepeating()
++        } catch (ignored: Exception) {
++        }
++        try {
++            data.mSession?.close()
++        } catch (ignored: Exception) {
++        }
++        data.mSession = null
++        try {
++            data.mImageReader?.close()
++        } catch (ignored: Exception) {
++        }
++        data.mImageReader = null
++        data.mPreviewSurface = null
++        data.mPreviewCallback = null
++        try {
++            data.mCamera?.close()
++        } catch (ignored: Exception) {
++        }
++        data.mCamera = null
++        data.mCameraId = -1
++        data.mSupportedSizes = null
+         return CallableReturn(null)
+     }
+ 
+     override val tag: String?
+         get() = CloseCameraCallable::class.java.simpleName
+-}
+\ No newline at end of file
++}
+diff --git a/src/co/aospa/sense/camera/callables/OpenCameraCallable.kt b/src/co/aospa/sense/camera/callables/OpenCameraCallable.kt
+index a254a59..89f35ef 100644
+--- a/src/co/aospa/sense/camera/callables/OpenCameraCallable.kt
++++ b/src/co/aospa/sense/camera/callables/OpenCameraCallable.kt
+@@ -1,35 +1,43 @@
+ package co.aospa.sense.camera.callables
+ 
+-import android.hardware.Camera
++import android.content.Context
++import android.hardware.camera2.CameraDevice
++import android.hardware.camera2.CameraManager
+ import android.util.Log
+ import co.aospa.sense.camera.listeners.CameraEventListener
+ import co.aospa.sense.camera.listeners.CameraListener
+ import co.aospa.sense.util.Util
+ import java.lang.Exception
+-import java.lang.RuntimeException
++import java.util.concurrent.CountDownLatch
++import java.util.concurrent.TimeUnit
+ 
++/**
++ * camera2 port: opens the front UDC camera via CameraManager.openCamera(). The open is
++ * asynchronous; we block this callable's handler thread on a latch until onOpened/onError
++ * fires on the separate cb handler, then return success/failure synchronously like the old
++ * Camera1 callable did.
++ */
+ class OpenCameraCallable(
++    private val mContext: Context,
+     private val mCameraId: Int,
+     private val mErrorListener: CameraEventListener?,
+     listener: CameraListener?
+ ) : CameraCallable(listener) {
+ 
+     override fun call(): CallableReturn {
+-        if (Util.IS_DEBUG_LOGGING) Log.d(tag, "device: connect device async task: start")
+-        return if (cameraData.mCamera != null && cameraData.mCameraId == mCameraId) {
++        val data = cameraData
++        if (data.mCamera != null && data.mCameraId == mCameraId) {
+             if (Util.IS_DEBUG_LOGGING) Log.d(tag, "Camera is already opened")
+-            setErrorCallback(cameraData.mCamera)
++            return CallableReturn(null)
++        }
++        if (data.mCamera != null) {
++            return CallableReturn(Exception("Other camera is all ready opened"))
++        }
++        return try {
++            openCamera()
+             CallableReturn(null)
+-        } else if (cameraData.mCamera != null) {
+-            CallableReturn(Exception("Other camera is all ready opened"))
+-        } else {
+-            try {
+-                openCamera()
+-                if (Util.IS_DEBUG_LOGGING) Log.d(tag, "device: connect device async task:open camera complete")
+-                CallableReturn(null)
+-            } catch (e: Exception) {
+-                CallableReturn(e)
+-            }
++        } catch (e: Exception) {
++            CallableReturn(e)
+         }
+     }
+ 
+@@ -37,33 +45,46 @@ class OpenCameraCallable(
+         get() = OpenCameraCallable::class.java.simpleName
+ 
+     private fun openCamera() {
+-        val cameraData = cameraData
+-        try {
+-            if (Util.IS_DEBUG_LOGGING) Log.d(tag, "open camera $mCameraId")
+-            if (cameraData.mCameraId != mCameraId) {
+-                cameraData.mCamera = openCamera(mCameraId)
+-                cameraData.mCameraId = mCameraId
+-            }
+-            if (Util.IS_DEBUG_LOGGING) Log.d(tag, "open camera success, id: " + cameraData.mCameraId)
+-            setErrorCallback(cameraData.mCamera)
+-        } catch (e: RuntimeException) {
+-            if (Util.IS_DEBUG_LOGGING) Log.e(tag, "fail to connect Camera", e)
++        val data = cameraData
++        if (data.mManager == null) {
++            data.mManager = mContext.getSystemService(CameraManager::class.java)
+         }
+-    }
++        val manager = data.mManager ?: throw Exception("No CameraManager")
++        val idStr = mCameraId.toString()
++        if (Util.IS_DEBUG_LOGGING) Log.d(tag, "open camera2 id $idStr")
+ 
+-    private fun setErrorCallback(camera: Camera?) {
+-        if (Util.IS_DEBUG_LOGGING) Log.d(tag, "set error callback")
+-        camera!!.setErrorCallback { data: Int, _: Camera? ->
+-            mErrorListener?.onEventCallback(
+-                data,
+-                null
+-            )
+-        }
+-    }
++        val latch = CountDownLatch(1)
++        val opened = arrayOfNulls<CameraDevice>(1)
++        val failure = arrayOfNulls<Exception>(1)
++
++        manager.openCamera(idStr, object : CameraDevice.StateCallback() {
++            override fun onOpened(camera: CameraDevice) {
++                opened[0] = camera
++                latch.countDown()
++            }
++
++            override fun onDisconnected(camera: CameraDevice) {
++                camera.close()
++                if (opened[0] == null) failure[0] = Exception("Camera disconnected")
++                latch.countDown()
++                mErrorListener?.onEventCallback(0, null)
++            }
++
++            override fun onError(camera: CameraDevice, error: Int) {
++                camera.close()
++                if (opened[0] == null) failure[0] = Exception("Camera open error $error")
++                latch.countDown()
++                mErrorListener?.onEventCallback(error, null)
++            }
++        }, data.cbHandler())
+ 
+-    companion object {
+-        private fun openCamera(id: Int): Camera {
+-            return Camera.open(id)
++        if (!latch.await(3, TimeUnit.SECONDS)) {
++            throw Exception("Camera open timed out")
+         }
++        failure[0]?.let { throw it }
++        val camera = opened[0] ?: throw Exception("Camera open failed")
++        data.mCamera = camera
++        data.mCameraId = mCameraId
++        if (Util.IS_DEBUG_LOGGING) Log.d(tag, "open camera success, id: " + data.mCameraId)
+     }
+-}
+\ No newline at end of file
++}
+diff --git a/src/co/aospa/sense/camera/callables/ReadParamsCallable.kt b/src/co/aospa/sense/camera/callables/ReadParamsCallable.kt
+index 479ca10..5acc77b 100644
+--- a/src/co/aospa/sense/camera/callables/ReadParamsCallable.kt
++++ b/src/co/aospa/sense/camera/callables/ReadParamsCallable.kt
+@@ -1,20 +1,36 @@
+ package co.aospa.sense.camera.callables
+ 
++import android.graphics.ImageFormat
++import android.hardware.camera2.CameraCharacteristics
++import co.aospa.sense.camera.PreviewSize
+ import co.aospa.sense.camera.listeners.CameraEventListener
+ import co.aospa.sense.camera.listeners.CameraListener
+ import java.lang.Exception
+ 
++/**
++ * camera2 port: there is no Camera.Parameters. Instead we enumerate the YUV_420_888 output
++ * sizes the front camera supports and hand the controller the landscape (w>h) ones, matching
++ * what getBestPreviewSize() expects. Also stashes the sensor orientation.
++ */
+ class ReadParamsCallable(var mReadListener: CameraEventListener?, listener: CameraListener?) :
+-    CameraCallable(
+-        listener!!
+-    ) {
++    CameraCallable(listener!!) {
+ 
+     override fun call(): CallableReturn {
+-        val camera = cameraData.mCamera
+-            ?: return CallableReturn(Exception("Camera isn't opened"))
++        val data = cameraData
++        val manager = data.mManager ?: return CallableReturn(Exception("Camera isn't opened"))
++        if (data.mCamera == null) return CallableReturn(Exception("Camera isn't opened"))
+         return try {
+-            cameraData.mParameters = camera.parameters
+-            mReadListener!!.onEventCallback(0, cameraData.mParameters)
++            val chars = manager.getCameraCharacteristics(data.mCameraId.toString())
++            data.mOrientation = chars.get(CameraCharacteristics.SENSOR_ORIENTATION) ?: 0
++            val map = chars.get(CameraCharacteristics.SCALER_STREAM_CONFIGURATION_MAP)
++                ?: return CallableReturn(Exception("No stream configuration map"))
++            val sizes = map.getOutputSizes(ImageFormat.YUV_420_888)
++                ?: return CallableReturn(Exception("No YUV_420_888 output sizes"))
++            val landscape = sizes
++                .filter { it.width > it.height }
++                .map { PreviewSize(it.width, it.height) }
++            data.mSupportedSizes = landscape
++            mReadListener!!.onEventCallback(0, landscape)
+             CallableReturn(null)
+         } catch (e: Exception) {
+             CallableReturn(e)
+@@ -23,4 +39,4 @@ class ReadParamsCallable(var mReadListener: CameraEventListener?, listener: Came
+ 
+     override val tag: String?
+         get() = ReadParamsCallable::class.java.simpleName
+-}
+\ No newline at end of file
++}
+diff --git a/src/co/aospa/sense/camera/callables/SetDisplayOrientationCallback.kt b/src/co/aospa/sense/camera/callables/SetDisplayOrientationCallback.kt
+index b62238e..cb4266d 100644
+--- a/src/co/aospa/sense/camera/callables/SetDisplayOrientationCallback.kt
++++ b/src/co/aospa/sense/camera/callables/SetDisplayOrientationCallback.kt
+@@ -1,18 +1,20 @@
+ package co.aospa.sense.camera.callables
+ 
+ import co.aospa.sense.camera.listeners.CameraListener
+-import java.lang.Exception
+ 
++/**
++ * camera2 port: stores the display-orientation hint. The NV21 callback frames stay in sensor
++ * orientation (as Camera1's PreviewCallback delivered them), so this only records the angle;
++ * camera2 preview surface orientation is handled by the SurfaceView/transform, not here.
++ */
+ class SetDisplayOrientationCallback(private val mAngle: Int, listener: CameraListener?) :
+     CameraCallable(listener) {
+ 
+     override fun call(): CallableReturn {
+-        val camera = cameraData.mCamera
+-            ?: return CallableReturn(Exception("Camera isn't opened"))
+-        camera.setDisplayOrientation(mAngle)
++        cameraData.mOrientation = mAngle
+         return CallableReturn(null)
+     }
+ 
+     override val tag: String?
+         get() = SetDisplayOrientationCallback::class.java.simpleName
+-}
+\ No newline at end of file
++}
+diff --git a/src/co/aospa/sense/camera/callables/SetFaceDetectionCallback.kt b/src/co/aospa/sense/camera/callables/SetFaceDetectionCallback.kt
+index 1b80c1c..b0efbfa 100644
+--- a/src/co/aospa/sense/camera/callables/SetFaceDetectionCallback.kt
++++ b/src/co/aospa/sense/camera/callables/SetFaceDetectionCallback.kt
+@@ -1,26 +1,23 @@
+ package co.aospa.sense.camera.callables
+ 
+-import android.hardware.Camera
+ import co.aospa.sense.camera.listeners.CameraListener
+-import java.lang.Exception
++import co.aospa.sense.camera.listeners.FaceDetectionCallback
+ 
++/**
++ * camera2 port: stores (or clears) the face-presence hint listener. The repeating preview
++ * request already enables STATISTICS face detection (see StartPreviewCallable); its
++ * CaptureCallback reads cameraData.mFaceListener each result. No per-frame camera op here.
++ */
+ class SetFaceDetectionCallback(
+-    var mListener: Camera.FaceDetectionListener?,
++    private val mListener: FaceDetectionCallback?,
+     listener: CameraListener?
+ ) : CameraCallable(listener) {
+ 
+     override fun call(): CallableReturn {
+-        val camera = cameraData.mCamera
+-            ?: return CallableReturn(Exception("Camera isn't opened"))
+-        camera.setFaceDetectionListener(mListener)
+-        if (mListener != null) {
+-            camera.startFaceDetection()
+-        } else {
+-            camera.stopFaceDetection()
+-        }
++        cameraData.mFaceListener = mListener
+         return CallableReturn(null)
+     }
+ 
+     override val tag: String?
+         get() = SetFaceDetectionCallback::class.java.simpleName
+-}
+\ No newline at end of file
++}
+diff --git a/src/co/aospa/sense/camera/callables/SetPreviewCallbackCallable.kt b/src/co/aospa/sense/camera/callables/SetPreviewCallbackCallable.kt
+index ab24596..1c4f551 100644
+--- a/src/co/aospa/sense/camera/callables/SetPreviewCallbackCallable.kt
++++ b/src/co/aospa/sense/camera/callables/SetPreviewCallbackCallable.kt
+@@ -1,35 +1,24 @@
+ package co.aospa.sense.camera.callables
+ 
+-import android.hardware.Camera
+ import co.aospa.sense.camera.listeners.CameraEventListener
+ import co.aospa.sense.camera.listeners.CameraListener
+-import java.lang.Exception
+-import java.lang.ref.WeakReference
+-import java.nio.ByteBuffer
+ 
++/**
++ * camera2 port: registers (or clears) the per-frame NV21 consumer. The ImageReader listener
++ * installed by WriteParamsCallable reads this each frame. The withBuffer flag is a Camera1
++ * concept (buffer recycling) and no longer applies.
++ */
+ class SetPreviewCallbackCallable(
+-    eventListener: CameraEventListener?,
++    private val mEventListener: CameraEventListener?,
+     private val mWithBuffer: Boolean,
+     listener: CameraListener?
+ ) : CameraCallable(listener) {
+ 
+-    private val mPreviewCallbackListener: WeakReference<CameraEventListener> = WeakReference(eventListener)
+-    private val mPreviewCallback = Camera.PreviewCallback { data: ByteArray?, _: Camera? ->
+-        val listener = mPreviewCallbackListener.get()
+-        listener?.onEventCallback(0, data?.let { ByteBuffer.wrap(it) })
+-    }
+-
+     override fun call(): CallableReturn {
+-        val camera = cameraData.mCamera
+-            ?: return CallableReturn(Exception("Camera isn't opened"))
+-        if (mWithBuffer) {
+-            camera.setPreviewCallbackWithBuffer(mPreviewCallback)
+-        } else {
+-            camera.setPreviewCallback(mPreviewCallback)
+-        }
++        cameraData.mPreviewCallback = mEventListener
+         return CallableReturn(null)
+     }
+ 
+     override val tag: String?
+         get() = SetPreviewCallbackCallable::class.java.simpleName
+-}
+\ No newline at end of file
++}
+diff --git a/src/co/aospa/sense/camera/callables/StartPreviewCallable.kt b/src/co/aospa/sense/camera/callables/StartPreviewCallable.kt
+index e6b7d3f..52f054d 100644
+--- a/src/co/aospa/sense/camera/callables/StartPreviewCallable.kt
++++ b/src/co/aospa/sense/camera/callables/StartPreviewCallable.kt
+@@ -1,15 +1,26 @@
+ package co.aospa.sense.camera.callables
+ 
+ import android.graphics.SurfaceTexture
+-import android.hardware.Camera
++import android.hardware.camera2.CameraCaptureSession
++import android.hardware.camera2.CameraCharacteristics
++import android.hardware.camera2.CameraDevice
++import android.hardware.camera2.CaptureRequest
++import android.hardware.camera2.CaptureResult
++import android.hardware.camera2.TotalCaptureResult
+ import android.util.Log
++import android.view.Surface
+ import android.view.SurfaceHolder
+ import co.aospa.sense.camera.listeners.CameraListener
+ import co.aospa.sense.util.Util
+-import java.io.IOException
+ import java.lang.Exception
+-import java.lang.RuntimeException
++import java.util.concurrent.CountDownLatch
++import java.util.concurrent.TimeUnit
+ 
++/**
++ * camera2 port: configures a CameraCaptureSession with the YUV ImageReader (always) and the
++ * caller's preview Surface (SurfaceHolder for enroll, a dummy SurfaceTexture for auth), then
++ * starts a repeating preview request. The ImageReader feeds the NV21 frames to the detector.
++ */
+ class StartPreviewCallable : CameraCallable {
+     private val mSurfaceHolder: SurfaceHolder?
+     private val mSurfaceTexture: SurfaceTexture?
+@@ -25,40 +36,99 @@ class StartPreviewCallable : CameraCallable {
+     }
+ 
+     override fun call(): CallableReturn {
+-        val camera = cameraData.mCamera
+-            ?: return CallableReturn(Exception("Camera isn't opened"))
++        val data = cameraData
++        val camera = data.mCamera ?: return CallableReturn(Exception("Camera isn't opened"))
++        val reader = data.mImageReader ?: return CallableReturn(Exception("ImageReader not configured"))
+         return try {
+-            if (mSurfaceTexture != null) {
+-                camera.setPreviewTexture(mSurfaceTexture)
+-            } else if (mSurfaceHolder != null) {
+-                camera.setPreviewDisplay(mSurfaceHolder)
++            val targets = ArrayList<Surface>()
++            val previewSurface: Surface? = when {
++                mSurfaceHolder != null -> mSurfaceHolder.surface
++                mSurfaceTexture != null -> {
++                    mSurfaceTexture.setDefaultBufferSize(data.mWidth, data.mHeight)
++                    Surface(mSurfaceTexture)
++                }
++                else -> null
+             }
++            data.mPreviewSurface = previewSurface
++            if (previewSurface != null && previewSurface.isValid) {
++                targets.add(previewSurface)
++            }
++            targets.add(reader.surface)
++
++            val latch = CountDownLatch(1)
++            val configured = arrayOfNulls<CameraCaptureSession>(1)
++            val failure = arrayOfNulls<Exception>(1)
++
++            camera.createCaptureSession(targets, object : CameraCaptureSession.StateCallback() {
++                override fun onConfigured(session: CameraCaptureSession) {
++                    configured[0] = session
++                    latch.countDown()
++                }
++
++                override fun onConfigureFailed(session: CameraCaptureSession) {
++                    failure[0] = Exception("Capture session configuration failed")
++                    latch.countDown()
++                }
++            }, data.cbHandler())
++
++            if (!latch.await(3, TimeUnit.SECONDS)) {
++                return CallableReturn(Exception("Session configure timed out"))
++            }
++            failure[0]?.let { return CallableReturn(it) }
++            val session = configured[0] ?: return CallableReturn(Exception("No session"))
++            data.mSession = session
++
++            val builder = camera.createCaptureRequest(CameraDevice.TEMPLATE_PREVIEW)
++            if (previewSurface != null && previewSurface.isValid) builder.addTarget(previewSurface)
++            builder.addTarget(reader.surface)
++
++            // Enable STATISTICS face detection if the front camera supports it, so the enroll
++            // "face detected" hint (SetFaceDetectionCallback) keeps working.
++            var faceMode = CameraCharacteristics.STATISTICS_FACE_DETECT_MODE_OFF
+             try {
+-                startPreview(camera)
+-                CallableReturn(null)
+-            } catch (e: RuntimeException) {
+-                CallableReturn(e)
++                val chars = data.mManager!!.getCameraCharacteristics(data.mCameraId.toString())
++                val modes = chars.get(
++                    CameraCharacteristics.STATISTICS_INFO_AVAILABLE_FACE_DETECT_MODES
++                )
++                if (modes != null && modes.any {
++                        it == CameraCharacteristics.STATISTICS_FACE_DETECT_MODE_SIMPLE
++                    }) {
++                    faceMode = CameraCharacteristics.STATISTICS_FACE_DETECT_MODE_SIMPLE
++                    builder.set(CaptureRequest.STATISTICS_FACE_DETECT_MODE, faceMode)
++                }
++            } catch (ignored: Exception) {
++            }
++
++            val captureCallback = object : CameraCaptureSession.CaptureCallback() {
++                override fun onCaptureCompleted(
++                    s: CameraCaptureSession,
++                    request: CaptureRequest,
++                    result: TotalCaptureResult
++                ) {
++                    val listener = data.mFaceListener ?: return
++                    val faces = result.get(CaptureResult.STATISTICS_FACES)
++                    listener.onFaces(faces != null && faces.isNotEmpty())
++                }
+             }
+-        } catch (e: IOException) {
+-            if (Util.IS_DEBUG_LOGGING) Log.e(tag, "setPreviewDisplay failed.")
++            session.setRepeatingRequest(
++                builder.build(),
++                if (faceMode != CameraCharacteristics.STATISTICS_FACE_DETECT_MODE_OFF) captureCallback else null,
++                data.cbHandler()
++            )
++            CallableReturn(null)
++        } catch (e: Exception) {
++            if (Util.IS_DEBUG_LOGGING) Log.e(tag, "startPreview failed", e)
+             CallableReturn(e)
+         }
+     }
+ 
+     override fun callback(callableReturn: CallableReturn) {
+         val listener: CameraListener? = mCameraListener.get()
+-        if (callableReturn.exception != null
+-        ) {
++        if (callableReturn.exception != null) {
+             listener!!.onError(callableReturn.exception)
+         }
+     }
+ 
+     override val tag: String?
+         get() = StartPreviewCallable::class.java.simpleName
+-
+-    companion object {
+-        private fun startPreview(camera: Camera) {
+-            camera.startPreview()
+-        }
+-    }
+-}
+\ No newline at end of file
++}
+diff --git a/src/co/aospa/sense/camera/callables/StopPreviewCallable.kt b/src/co/aospa/sense/camera/callables/StopPreviewCallable.kt
+index ee550ad..11ee347 100644
+--- a/src/co/aospa/sense/camera/callables/StopPreviewCallable.kt
++++ b/src/co/aospa/sense/camera/callables/StopPreviewCallable.kt
+@@ -6,12 +6,19 @@ import java.lang.Exception
+ class StopPreviewCallable(listener: CameraListener?) : CameraCallable(listener) {
+ 
+     override fun call(): CallableReturn {
+-        val camera = cameraData.mCamera
+-            ?: return CallableReturn(Exception("Camera isn't opened"))
+-        camera.stopPreview()
+-        return CallableReturn(null)
++        val data = cameraData
++        val session = data.mSession ?: return CallableReturn(null)
++        return try {
++            session.stopRepeating()
++            session.close()
++            data.mSession = null
++            CallableReturn(null)
++        } catch (e: Exception) {
++            data.mSession = null
++            CallableReturn(null)
++        }
+     }
+ 
+     override val tag: String?
+         get() = StopPreviewCallable::class.java.simpleName
+-}
+\ No newline at end of file
++}
+diff --git a/src/co/aospa/sense/camera/callables/WriteParamsCallable.kt b/src/co/aospa/sense/camera/callables/WriteParamsCallable.kt
+index 5d02587..35e4396 100644
+--- a/src/co/aospa/sense/camera/callables/WriteParamsCallable.kt
++++ b/src/co/aospa/sense/camera/callables/WriteParamsCallable.kt
+@@ -1,15 +1,48 @@
+ package co.aospa.sense.camera.callables
+ 
++import android.graphics.ImageFormat
++import android.media.ImageReader
++import android.util.Log
++import co.aospa.sense.camera.YuvUtil
+ import co.aospa.sense.camera.listeners.CameraListener
++import co.aospa.sense.util.Util
+ import java.lang.Exception
++import java.nio.ByteBuffer
+ 
+-class WriteParamsCallable(listener: CameraListener?) : CameraCallable(listener) {
++/**
++ * camera2 port: replaces "apply Camera.Parameters" with "create the YUV_420_888 ImageReader
++ * at the chosen preview size". Each delivered image is converted to NV21 and forwarded to the
++ * registered preview callback (set by SetPreviewCallbackCallable).
++ */
++class WriteParamsCallable(
++    private val mWidth: Int,
++    private val mHeight: Int,
++    listener: CameraListener?
++) : CameraCallable(listener) {
+ 
+     override fun call(): CallableReturn {
+-        val camera = cameraData.mCamera
+-            ?: return CallableReturn(Exception("Camera isn't opened"))
++        val data = cameraData
++        if (data.mCamera == null) return CallableReturn(Exception("Camera isn't opened"))
+         return try {
+-            camera.parameters = getCameraParameters()
++            data.mImageReader?.close()
++            val reader = ImageReader.newInstance(mWidth, mHeight, ImageFormat.YUV_420_888, 2)
++            reader.setOnImageAvailableListener({ r ->
++                val image = r.acquireLatestImage() ?: return@setOnImageAvailableListener
++                try {
++                    val cb = data.mPreviewCallback
++                    if (cb != null) {
++                        val nv21 = YuvUtil.toNv21(image, mWidth, mHeight)
++                        cb.onEventCallback(0, ByteBuffer.wrap(nv21))
++                    }
++                } catch (e: Exception) {
++                    if (Util.IS_DEBUG_LOGGING) Log.w(tag, "frame convert failed", e)
++                } finally {
++                    image.close()
++                }
++            }, data.cbHandler())
++            data.mImageReader = reader
++            data.mWidth = mWidth
++            data.mHeight = mHeight
+             CallableReturn(null)
+         } catch (e: Exception) {
+             CallableReturn(e)
+@@ -18,4 +51,4 @@ class WriteParamsCallable(listener: CameraListener?) : CameraCallable(listener)
+ 
+     override val tag: String?
+         get() = WriteParamsCallable::class.java.simpleName
+-}
+\ No newline at end of file
++}
+diff --git a/src/co/aospa/sense/camera/listeners/FaceDetectionCallback.kt b/src/co/aospa/sense/camera/listeners/FaceDetectionCallback.kt
+new file mode 100644
+index 0000000..88c6a96
+--- /dev/null
++++ b/src/co/aospa/sense/camera/listeners/FaceDetectionCallback.kt
+@@ -0,0 +1,9 @@
++package co.aospa.sense.camera.listeners
++
++/**
++ * camera2 port replacement for android.hardware.Camera.FaceDetectionListener. Fired from the
++ * capture result's STATISTICS_FACES; [hasFace] is whether any face is currently detected.
++ */
++fun interface FaceDetectionCallback {
++    fun onFaces(hasFace: Boolean)
++}
+diff --git a/src/co/aospa/sense/controller/FaceAuthenticationController.kt b/src/co/aospa/sense/controller/FaceAuthenticationController.kt
+index 35d5266..69d7c0c 100644
+--- a/src/co/aospa/sense/controller/FaceAuthenticationController.kt
++++ b/src/co/aospa/sense/controller/FaceAuthenticationController.kt
+@@ -3,7 +3,6 @@ package co.aospa.sense.controller
+ import android.content.Context
+ import android.graphics.ImageFormat
+ import android.graphics.SurfaceTexture
+-import android.hardware.Camera
+ import android.os.Handler
+ import android.os.HandlerThread
+ import android.os.Looper
+@@ -12,6 +11,7 @@ import android.os.Process
+ import android.util.Log
+ import co.aospa.sense.camera.CameraService
+ import co.aospa.sense.camera.CameraUtil
++import co.aospa.sense.camera.PreviewSize
+ import co.aospa.sense.camera.listeners.*
+ import co.aospa.sense.util.Constants.MSG_UNLOCK_FACE_NOT_FOUND
+ import co.aospa.sense.util.Util
+@@ -19,7 +19,7 @@ import java.lang.Exception
+ import java.nio.ByteBuffer
+ 
+ open class FaceAuthenticationController(
+-    mContext: Context,
++    private val mContext: Context,
+     private var mCallback: ServiceCallback?
+ ) {
+     private val mHandler: Handler? = Handler(Looper.getMainLooper(), HandlerCallback())
+@@ -42,11 +42,12 @@ open class FaceAuthenticationController(
+                 )
+             }
+         }
+-    private var mCameraParams: Camera.Parameters? = null
++    private var mSupportedSizes: List<PreviewSize>? = null
+     private val mReadParamListener =
+         object : CameraEventListener {
++            @Suppress("UNCHECKED_CAST")
+             override fun onEventCallback(data: Int, value: Any?) {
+-                mCameraParams = value as Camera.Parameters
++                mSupportedSizes = value as List<PreviewSize>
+             }
+         }
+     private var mCameraState = CameraState.CAMERA_IDLE
+@@ -68,7 +69,7 @@ open class FaceAuthenticationController(
+             }
+         }
+     private var mFrame: ByteBuffer? = null
+-    private var mPreviewSize: Camera.Size? = null
++    private var mPreviewSize: PreviewSize? = null
+     private var mStop = false
+     private var mTexture: SurfaceTexture? = null
+     fun start() {
+@@ -83,7 +84,7 @@ open class FaceAuthenticationController(
+             return
+         }
+         initWorkHandler()
+-        CameraService.openCamera(mCameraId, mErrorCallbackListener, mCameraListener)
++        CameraService.openCamera(mContext, mCameraId, mErrorCallbackListener, mCameraListener)
+         mCameraState = CameraState.CAMERA_OPENED
+         resetTimeout(0L)
+         mStop = false
+@@ -156,13 +157,11 @@ open class FaceAuthenticationController(
+                 }
+                 2 -> {
+                     mCameraState = CameraState.CAMERA_PARAM_SET
+-                    mPreviewSize = CameraUtil.getBestPreviewSize(mCameraParams, 480, 640)
++                    mPreviewSize = CameraUtil.getBestPreviewSize(mSupportedSizes, 480, 640)
+                     val width = mPreviewSize!!.width
+                     val height = mPreviewSize!!.height
+-                    mCameraParams!!.setPreviewSize(width, height)
+-                    mCameraParams!!.previewFormat = ImageFormat.NV21
+-                    mFrame = ByteBuffer.allocateDirect(getPreviewBufferSize(width, height))
+-                    CameraService.writeParameters(mCameraListener)
++                    mFrame = ByteBuffer.allocate(getPreviewBufferSize(width, height))
++                    CameraService.writeParameters(width, height, mCameraListener)
+                     Log.d(TAG, "preview size " + mPreviewSize!!.height + " " + mPreviewSize!!.width)
+                     mFaceUnlockHandler!!.sendEmptyMessage(MSG_FACE_UNLOCK_DETECT_AREA)
+                 }
+@@ -194,7 +193,7 @@ open class FaceAuthenticationController(
+         fun handlePreviewData(data: ByteArray?, width: Int, height: Int): Int
+         fun onCameraError()
+         fun onTimeout(shouldTimeout: Boolean)
+-        fun setDetectArea(size: Camera.Size?)
++        fun setDetectArea(size: PreviewSize?)
+     }
+ 
+     internal object CameraStateOrdinal {
+diff --git a/src/co/aospa/sense/controller/FaceEnrollController.kt b/src/co/aospa/sense/controller/FaceEnrollController.kt
+index 46664a2..b86ce2d 100644
+--- a/src/co/aospa/sense/controller/FaceEnrollController.kt
++++ b/src/co/aospa/sense/controller/FaceEnrollController.kt
+@@ -4,7 +4,8 @@ import android.annotation.SuppressLint
+ import android.content.Context
+ import android.graphics.ImageFormat
+ import android.graphics.SurfaceTexture
+-import android.hardware.Camera
++import android.hardware.camera2.CameraCharacteristics
++import android.hardware.camera2.CameraManager
+ import android.os.Handler
+ import android.os.HandlerThread
+ import android.os.Looper
+@@ -16,6 +17,7 @@ import android.view.WindowManager
+ import co.aospa.sense.SenseApp.Companion.app
+ import co.aospa.sense.camera.CameraService
+ import co.aospa.sense.camera.CameraUtil
++import co.aospa.sense.camera.PreviewSize
+ import co.aospa.sense.camera.listeners.*
+ import co.aospa.sense.util.Util
+ import java.lang.Exception
+@@ -47,11 +49,12 @@ open class FaceEnrollController private constructor(private val mContext: Contex
+             }
+         }
+ 
+-    private var mCameraParams: Camera.Parameters? = null
++    private var mSupportedSizes: List<PreviewSize>? = null
+     private val mReadParamListener =
+         object : CameraEventListener {
++            @Suppress("UNCHECKED_CAST")
+             override fun onEventCallback(data: Int, value: Any?) {
+-                mCameraParams = value as Camera.Parameters
++                mSupportedSizes = value as List<PreviewSize>
+             }
+         }
+     private var mCameraState = CameraState.CAMERA_IDLE
+@@ -71,7 +74,7 @@ open class FaceEnrollController private constructor(private val mContext: Contex
+             }
+         }
+     private var mHolder: SurfaceHolder? = null
+-    private var mPreviewSize: Camera.Size? = null
++    private var mPreviewSize: PreviewSize? = null
+     private var mPreviewStarted = false
+     private var mStop = false
+     private var mSurfaceCreated = false
+@@ -173,7 +176,7 @@ open class FaceEnrollController private constructor(private val mContext: Contex
+         }
+         mHolder = null
+         mCameraState = CameraState.CAMERA_IDLE
+-        mCameraParams = null
++        mSupportedSizes = null
+         mPreviewSize = null
+         mHandling = false
+     }
+@@ -183,7 +186,7 @@ open class FaceEnrollController private constructor(private val mContext: Contex
+             synchronized(mCameraState) {
+                 when (CameraStateOrdinal.STATE[mCameraState.ordinal]) {
+                     0 -> if (mCameraId != -1) {
+-                        CameraService.openCamera(mCameraId, mErrorCallbackListener, mCameraListener)
++                        CameraService.openCamera(mContext!!, mCameraId, mErrorCallbackListener, mCameraListener)
+                         mCameraState = CameraState.CAMERA_OPENED
+                     } else {
+                         Log.d(TAG, "No front camera, stop face unlock")
+@@ -196,13 +199,11 @@ open class FaceEnrollController private constructor(private val mContext: Contex
+                     }
+                     2 -> {
+                         mCameraState = CameraState.CAMERA_PARAM_SET
+-                        mPreviewSize = CameraUtil.getBestPreviewSize(mCameraParams, 480, 640)
++                        mPreviewSize = CameraUtil.getBestPreviewSize(mSupportedSizes, 480, 640)
+                         val width = mPreviewSize!!.width
+                         val height = mPreviewSize!!.height
+-                        mCameraParams!!.setPreviewSize(width, height)
+-                        mCameraParams!!.previewFormat = ImageFormat.NV21
+-                        mFrame = ByteBuffer.allocateDirect(getPreviewBufferSize(width, height))
+-                        CameraService.writeParameters(mCameraListener)
++                        mFrame = ByteBuffer.allocate(getPreviewBufferSize(width, height))
++                        CameraService.writeParameters(width, height, mCameraListener)
+                         Log.d(TAG, "preview size " + mPreviewSize!!.height + " " + mPreviewSize!!.width)
+                     }
+                     3 -> {
+@@ -222,8 +223,8 @@ open class FaceEnrollController private constructor(private val mContext: Contex
+                             CameraService.startPreview(surfaceTexture, mCameraListener)
+                         }
+                     }
+-                    4 -> CameraService.setFaceDetectionCallback({ faceArr: Array<Camera.Face?>, _: Camera? ->
+-                        if (faceArr.isNotEmpty()) {
++                    4 -> CameraService.setFaceDetectionCallback({ hasFace: Boolean ->
++                        if (hasFace) {
+                             for (mCameraCallback in mCameraCallbacks) {
+                                 mCameraCallback.onFaceDetected()
+                             }
+@@ -254,29 +255,28 @@ open class FaceEnrollController private constructor(private val mContext: Contex
+         return i2 * i * ImageFormat.getBitsPerPixel(ImageFormat.NV21) / 8 + 32
+     }
+ 
++    // camera2 port: the front UDC camera is not in the legacy Camera id space, so
++    // Camera.getCameraInfo(id) would throw. Read SENSOR_ORIENTATION from camera2 instead and
++    // apply the same front-facing (mirrored) display-orientation formula. This angle only
++    // drives the (now cosmetic) display-orientation hint; the NV21 frames stay in sensor space.
+     private val cameraAngle: Int
+         get() {
+-            val cameraInfo = Camera.CameraInfo()
+-            Camera.getCameraInfo(mCameraId, cameraInfo)
++            val sensorOrientation = try {
++                val manager = mContext?.getSystemService(CameraManager::class.java)
++                manager?.getCameraCharacteristics(mCameraId.toString())
++                    ?.get(CameraCharacteristics.SENSOR_ORIENTATION) ?: 270
++            } catch (e: Exception) {
++                270
++            }
+             val rotation =
+                 mContext?.getSystemService(WindowManager::class.java)?.defaultDisplay?.rotation ?: 0
+-            var orientation = 0
+-            if (rotation != 0) {
+-                when (rotation) {
+-                    1 -> {
+-                        orientation = 90
+-                    }
+-                    2 -> {
+-                        orientation = 180
+-                    }
+-                    3 -> {
+-                        orientation = 270
+-                    }
+-                }
++            val orientation = when (rotation) {
++                1 -> 90
++                2 -> 180
++                3 -> 270
++                else -> 0
+             }
+-            return if (cameraInfo.facing == 1) {
+-                (360 - (cameraInfo.orientation + orientation) % 360) % 360
+-            } else (cameraInfo.orientation - orientation + 360) % 360
++            return (360 - (sensorOrientation + orientation) % 360) % 360
+         }
+ 
+     private enum class CameraState {
+@@ -289,7 +289,7 @@ open class FaceEnrollController private constructor(private val mContext: Contex
+         fun onCameraError()
+         fun onFaceDetected()
+         fun onTimeout()
+-        fun setDetectArea(size: Camera.Size?)
++        fun setDetectArea(size: PreviewSize?)
+     }
+ 
+     internal object CameraStateOrdinal {
+-- 
+2.56.1
+
