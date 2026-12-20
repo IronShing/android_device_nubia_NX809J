@@ -3,6 +3,7 @@
     package="com.nubia.rmcontrol"
     android:sharedUserId="android.uid.system">
 
+    <uses-permission android:name="android.permission.VIBRATE" />
     <uses-permission android:name="android.permission.EXPAND_STATUS_BAR" />
     <uses-permission android:name="android.permission.MODIFY_AUDIO_SETTINGS" />
     <!-- WAKE_LOCK (normal perm): required to hold a WifiLock for the game-mode

@@ -33,7 +33,7 @@
 // SELinux: like dt2w_uewake this runs as a clean system_ext coredomain doing only
 // evdev reads/grabs (/dev/input/*, platform-labelled input_device) + /dev/uinput.
 // It never touches any vendor-labelled node: SAR arming is done by
-// redmagic_hw_arm.rc, haptics by the app.
+// redmagic_hw_arm.rc; the optional buzz goes through the vibrator HAL (haptics.cpp).
 //
 // Config (all live, re-read on every trigger press / every 250 ms so RedMagic
 // Control edits apply without a restart):
@@ -49,6 +49,7 @@
 //                                 when false the triggers keep firing F7/F8 only
 //                                 (init stops this daemon on 0).
 //   persist.sys.rm.trig_merge     "1" (default) merged engine, "0" legacy engine.
+//   persist.sys.rm.trig_haptic    buzz length in ms on each mapped press, 0 = off (default).
 //   sys.rm.game_front             "1" while a GameSpace game is in front, any game
 //                                 mode (set by GameStateDispatcher; it used to be
 //                                 persist.sys.power_mode_perf, Performance-mode
@@ -76,6 +77,8 @@
 
 #define LOG_TAG "trigger_map"
 #include <log/log.h>
+
+#include "haptics.h"
 
 #define TRIG_INPUT_PORT "trigger_map"
 #define REAL_TS_NAME    "synaptics_tcm_touch"
@@ -703,6 +706,7 @@ int main(void) {
                         int x, y;
                         if (!side_enabled(is_left) || !trigger_target(is_left, &x, &y)) continue;
                         merged_contact(&m, t, 1, x, y);
+                        trig_haptic_pulse(prop_int("persist.sys.rm.trig_haptic", 0));
                     } else {
                         merged_contact(&m, t, 0, 0, 0);
                     }
@@ -717,6 +721,7 @@ int main(void) {
                     if (!trigger_target(is_left, &x, &y)) continue;
                     if (is_left && !lg_held[SLOT_LEFT])   { legacy_down(legacy_ufd, SLOT_LEFT,  x, y); lg_held[SLOT_LEFT]  = 1; }
                     if (!is_left && !lg_held[SLOT_RIGHT]) { legacy_down(legacy_ufd, SLOT_RIGHT, x, y); lg_held[SLOT_RIGHT] = 1; }
+                    trig_haptic_pulse(prop_int("persist.sys.rm.trig_haptic", 0));
                 } else {
                     if (is_left && lg_held[SLOT_LEFT])   { legacy_up(legacy_ufd, SLOT_LEFT);  lg_held[SLOT_LEFT]  = 0; }
                     if (!is_left && lg_held[SLOT_RIGHT]) { legacy_up(legacy_ufd, SLOT_RIGHT); lg_held[SLOT_RIGHT] = 0; }

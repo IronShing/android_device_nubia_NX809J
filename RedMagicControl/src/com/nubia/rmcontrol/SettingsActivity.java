@@ -173,13 +173,16 @@ public class SettingsActivity extends Activity {
         trigPos.setOnClickListener(v ->
                 startActivity(new android.content.Intent(this, TriggerMapperActivity.class)));
         trigRow.addView(trigPos);
+        triggerBuzzRow(controls);
         note(controls, "With mapping on, pressing a shoulder trigger taps the screen where you "
                 + "placed its L/R marker (press OK there to save; without a saved position "
                 + "nothing is tapped) \u2014 e.g. the fire button in a shooter. Each game can have its own "
                 + "positions: pick the game at the top of that screen. Games without any use the "
                 + "default set. The tap is injected "
                 + "by the system on its own touch pointer, so it works alongside your thumbs with no "
-                + "lag. Left = F7, right = F8.");
+                + "lag. Left = F7, right = F8. Trigger vibration buzzes on "
+                + "each press: slide right for stronger, all the way left for off. The tap is "
+                + "sent first, so it is not slowed down.");
 
         // ---- Magic slider (Settings.System, stock key) ----
         header(controls, "Magic slider");
@@ -1576,6 +1579,45 @@ public class SettingsActivity extends Activity {
             }
         });
         row.addView(sp);
+    }
+
+    /** Buzz on each mapped trigger press (trigger_map plays it). The motor has no amplitude
+     *  control, so the strength is the pulse length: 0 = off, otherwise 5..60 ms. */
+    private void triggerBuzzRow(LinearLayout root) {
+        final String key = "persist.sys.rm.trig_haptic";
+        final int min = 5, max = 60;
+        final TextView label = new TextView(this);
+        label.setTextSize(13);
+        final int cur = clamp(parseInt(Prop.get(key, "0"), 0), 0, max);
+        label.setText(buzzLabel(cur));
+        root.addView(label);
+        SeekBar bar = new SeekBar(this);
+        bar.setMax(max);
+        bar.setProgress(cur);
+        bar.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener() {
+            private int value(SeekBar s) {   // under half the minimum = off
+                final int p = s.getProgress();
+                return p * 2 < min ? 0 : Math.max(min, p);
+            }
+            public void onProgressChanged(SeekBar s, int p, boolean u) { label.setText(buzzLabel(value(s))); }
+            public void onStartTrackingTouch(SeekBar s) {}
+            public void onStopTrackingTouch(SeekBar s) {
+                final int ms = value(s);
+                s.setProgress(ms);
+                Prop.set(key, Integer.toString(ms));
+                if (ms == 0) return;
+                final android.os.Vibrator vib = getSystemService(android.os.Vibrator.class);
+                if (vib != null) {   // let the user feel what they picked
+                    vib.vibrate(android.os.VibrationEffect.createOneShot(ms,
+                            android.os.VibrationEffect.DEFAULT_AMPLITUDE));
+                }
+            }
+        });
+        root.addView(bar);
+    }
+
+    private static String buzzLabel(int ms) {
+        return "Trigger vibration: " + (ms == 0 ? "off" : ms + " ms");
     }
 
     /**
