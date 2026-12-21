@@ -7,5 +7,6 @@
         <permission name="android.permission.CAPTURE_VOICE_COMMUNICATION_OUTPUT"/>
         <permission name="android.permission.MODIFY_AUDIO_ROUTING"/>
         <permission name="android.permission.WATCH_APPOPS"/>
+        <permission name="android.permission.WRITE_SECURE_SETTINGS"/>
     </privapp-permissions>
 </permissions>

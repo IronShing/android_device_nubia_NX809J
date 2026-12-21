@@ -23,5 +23,6 @@
         <permission name="android.permission.CHANGE_OVERLAY_PACKAGES"/>
         <!-- Privacy guard: rejected camera/mic/location attempts -> "Allow for 10 min" notification -->
         <permission name="android.permission.WATCH_APPOPS"/>
+        <permission name="android.permission.BROADCAST_CLOSE_SYSTEM_DIALOGS"/>
     </privapp-permissions>
 </permissions>

@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- ROMs that set ro.control_privapp_permissions=enforce (Resurrected Remix, LineageOS) abort boot
+     when a privileged app requests a signature|privileged platform permission that is not
+     allowlisted. LineageParts requests BLUETOOTH_PRIVILEGED without an entry of its own. -->
+<permissions>
+    <privapp-permissions package="org.lineageos.lineageparts">
+        <permission name="android.permission.BLUETOOTH_PRIVILEGED"/>
+    </privapp-permissions>
+</permissions>

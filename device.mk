@@ -756,7 +756,8 @@ PRODUCT_PACKAGES += \
 # throws under ro.control_privapp_permissions=enforce and the device never finishes booting -- this
 # is what broke the LineageOS builds. See permissions/privapp-permissions-com.nubia.rmcontrol.xml.
 PRODUCT_COPY_FILES += \
-    $(LOCAL_PATH)/permissions/privapp-permissions-com.nubia.rmcontrol.xml:$(TARGET_COPY_OUT_SYSTEM_EXT)/etc/permissions/privapp-permissions-com.nubia.rmcontrol.xml
+    $(LOCAL_PATH)/permissions/privapp-permissions-com.nubia.rmcontrol.xml:$(TARGET_COPY_OUT_SYSTEM_EXT)/etc/permissions/privapp-permissions-com.nubia.rmcontrol.xml \
+    $(LOCAL_PATH)/permissions/privapp-permissions-nx809j-lineageparts.xml:$(TARGET_COPY_OUT_SYSTEM_EXT)/etc/permissions/privapp-permissions-nx809j-lineageparts.xml
 
 # Fan (5) + liquid-cooling (3) level triggers -> /odm/etc/init (vendor_init writes
 # the vendor fan/micropump nodes; tiles set persist.sys.{fan,cooling}.level).
