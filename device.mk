@@ -83,8 +83,11 @@ PRODUCT_PACKAGES += \
 # OpenEUICC — privileged eSIM LPA (Local Profile Assistant) for the internal
 # removable eUICC. Builds from packages/apps/OpenEUICC as a platform-signed
 # system_ext priv-app (+ liblpac-jni native + privapp permission whitelist).
+# Its source is not in any manifest yet, so only add it when the tree has it.
+ifneq ($(wildcard packages/apps/OpenEUICC/Android.bp),)
 PRODUCT_PACKAGES += \
     OpenEUICC
+endif
 
 # Bluetooth classic profiles. The closure build shipped ONLY the LE-Audio
 # profile defaults; every classic profile (A2DP source, HFP AG, AVRCP, GATT,

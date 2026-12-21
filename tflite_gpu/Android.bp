@@ -1,0 +1,20 @@
+// Stock vendor/lib64/libtensorflowlite_gpu_jni.so. The vendor blobs libai_tflite,
+// libimage_segment and libmfnr_network link against it. EvolutionX happens to provide
+// a module of this name (vendor/extras/sdk/ax_tflite); other ROMs do not, so the
+// device namespace carries the stock one.
+cc_prebuilt_library_shared {
+    name: "libtensorflowlite_gpu_jni",
+    owner: "nubia",
+    strip: {
+        none: true,
+    },
+    target: {
+        android_arm64: {
+            srcs: ["libtensorflowlite_gpu_jni.so"],
+        },
+    },
+    compile_multilib: "64",
+    check_elf_files: false,
+    prefer: true,
+    soc_specific: true,
+}

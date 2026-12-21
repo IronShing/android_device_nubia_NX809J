@@ -1,0 +1,36 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!--
+  Resurrected Remix (rr-17.0, Android 17) local manifest for the RedMagic 11 Pro (NX809J).
+  Copy to .repo/local_manifests/nx809j.xml in an rr-17.0 tree, then repo sync.
+  UNOFFICIAL and experimental: compiles, first boot not yet confirmed.
+-->
+<manifest>
+  <!-- Device tree (RR branch) -->
+  <project name="IronShing/android_device_nubia_NX809J"
+           path="device/nubia/NX809J" remote="github" revision="nx809j-rr17" />
+
+  <!-- Prebuilt kernel Image, dtb, dtbo, kernel modules, display UAPI headers -->
+  <project name="IronShing/android_kernel_nubia_NX809J"
+           path="device/nubia/NX809J-kernel" remote="github" revision="lineage-23" />
+
+  <!-- Vendor blobs -->
+  <project name="IronShing/android_vendor_nubia_NX809J"
+           path="vendor/nubia/NX809J" remote="github" revision="nx809j-sourcedisplay" />
+
+  <!-- Display HAL: the NX809J stock display blobs need the sm8850 generation, built at
+       the sm8750 path the device tree expects. Replaces RR's sm8750 display. -->
+  <remove-project name="hardware_qcom-caf_sm8750_display_core" />
+  <project name="IronShing/hardware_qcom-caf_sm8850_display_core"
+           path="hardware/qcom-caf/sm8750/display/core"
+           remote="github" revision="nx809j-evo12" groups="qcom" />
+
+  <remove-project name="hardware_qcom-caf_sm8750_display_hal" />
+  <project name="IronShing/hardware_qcom-caf_sm8850_display_hal"
+           path="hardware/qcom-caf/sm8750/display/hal"
+           remote="github" revision="nx809j-evo12" groups="qcom" />
+
+  <remove-project name="hardware_qcom-caf_sm8750_display_intf" />
+  <project name="IronShing/hardware_qcom-caf_sm8850_display_intf"
+           path="hardware/qcom-caf/sm8750/display/intf"
+           remote="github" revision="nx809j-evo125" groups="qcom" />
+</manifest>

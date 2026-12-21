@@ -140,6 +140,8 @@ TARGET_PREBUILT_KERNEL := device/nubia/NX809J-kernel/prebuilt/Image
 # Ride prebuilt kernel but keep kernel/nubia/NX809J (symlink -> 6.12.23 source) so
 # generated_kernel_includes can headers_install the UAPI headers the source QTI audio needs.
 TARGET_FORCE_PREBUILT_KERNEL := true
+# No kernel source: point at the prebuilt repo, whose Makefile stubs headers_install.
+TARGET_KERNEL_SOURCE := device/nubia/NX809J-kernel
 TARGET_KERNEL_CONFIG := gki_defconfig
 TARGET_PREBUILT_DTB := device/nubia/NX809J-kernel/prebuilt/dtb.img
 # TARGET_PREBUILT_DTB is a no-op in AOSP's build/make (nothing consumes it).
@@ -463,7 +465,7 @@ DEVICE_MATRIX_FILE := $(DEVICE_PATH)/compatibility_matrix.xml
 # Pull in LineageOS shared BoardConfig — registers lineageVarsPlugin Soong
 # namespace (KERNEL_PATH, TARGET_KERNEL_PLATFORM_TARGET, etc.) needed by
 # vendor/lineage/build/soong/Android.bp lineage_generator modules.
-include vendor/lineage/config/BoardConfigLineage.mk
+include vendor/rr/config/BoardConfigLineage.mk
 
 # Allow ELF prebuilts in PRODUCT_COPY_FILES (vendor blobs)
 BUILD_BROKEN_ELF_PREBUILT_PRODUCT_COPY_FILES := true
