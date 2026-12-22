@@ -2,7 +2,8 @@
 <!--
   Resurrected Remix (rr-17.0, Android 17) local manifest for the RedMagic 11 Pro (NX809J).
   Copy to .repo/local_manifests/nx809j.xml in an rr-17.0 tree, then repo sync.
-  UNOFFICIAL and experimental: compiles, first boot not yet confirmed.
+  UNOFFICIAL and experimental. Boots (EDL kit, 22 Dec 2026).
+  Variants: default MinimalGApps; NX809J_MINIMAL=false FullGApps; NX809J_MICROG=true microG.
 -->
 <manifest>
   <!-- Device tree (RR branch) -->
